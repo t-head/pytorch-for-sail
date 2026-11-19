@@ -485,7 +485,6 @@ class TestStandaloneInductor(TestCase):
     @unittest.skipIf(
         torch.version.hip is not None or torch.version.sail is not None, "CUDA-only"
     )
-    def test_aoti_cuda_cmake_uses_multi_arch_gencode_flags(self, _):
     def test_aoti_cuda_cmake_uses_multi_arch_gencode_flags(
         self, _nvcc_arch, _cuda_available
     ):
