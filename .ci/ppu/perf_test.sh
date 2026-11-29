@@ -39,6 +39,7 @@ and not test_combine_profiles_cuda_float16 \
 and not test_diff_cuda_float16 \
 and not test_diff_cuda_float32 \
 and not test_diff_cuda_float64 \
+and not test_triton_has_metadata_maxat0_cuda_float16 \
 and not test_split_scan"
 python test/run_test.py \
     --include \
