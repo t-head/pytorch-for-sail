@@ -249,6 +249,9 @@ with profile(activities=[ProfilerActivity.CUDA]):
         # on ROCm, Gemm shader is hipblaslt Shader, so we use UserArgs_MT to match.
         gemm_string = "userargs_mt" if is_rocm else "gemm"
         device_string = "hip" if is_rocm else "cuda"
+        if not is_rocm and getattr(torch.version, "sail", None) is not None:
+            # SAIL reports native HGGC runtime API names in CPU events.
+            device_string = "hggc"
 
         device_indices = set()
         found_cuda = False
@@ -3089,6 +3092,35 @@ if KinetoStepTracker.current_step() != initial_step + 2 * niters:
                 device_type_enum = DeviceType.PrivateUse1
             gpu_events = [e for e in events if e.device_type == device_type_enum]
             self.assertGreater(len(gpu_events), 0, "No GPU events captured by profiler")
+
+    @onlyOn(["cuda"])
+    @unittest.skipIf(TEST_WITH_ROCM, "not supported on ROCm")
+    @unittest.skipIf(not kineto_available(), "Kineto is required")
+    def test_activity_filter_dict_syntax(self, device):
+        """Dict syntax collects only the requested activity types."""
+        device_type = device.split(":")[0]
+        device_activity = getattr(ProfilerActivity, device_type.upper(), None)
+        self.assertIsNotNone(device_activity)
+        with profile(
+            activities=[{device_activity: ["GPU_MEMCPY", "CUDA_RUNTIME"]}],
+        ) as p:
+            x = torch.randn(10, 10).to(device)
+            y = torch.mm(x, x)
+        events = p.events()
+        self.assertGreater(len(events), 0)
+        print(events)
+        has_memcpy = any("Memcpy" in e.name for e in events)
+        self.assertTrue(has_memcpy, "Expected GPU_MEMCPY events")
+        if getattr(torch.version, "sail", None) is not None:
+            has_runtime = any(
+                e.device_type == DeviceType.CPU and e.name.startswith("hggc")
+                for e in events
+            )
+        else:
+            has_runtime = any("cuda" in e.name for e in events)
+        self.assertTrue(has_runtime, "Expected CUDA_RUNTIME events")
+        has_overhead = any("Lazy Function Loading" in e.name for e in events)
+        self.assertFalse(has_overhead)
 
     @onlyAccelerator
     @unittest.skipIf(not kineto_available(), "Kineto is required")
