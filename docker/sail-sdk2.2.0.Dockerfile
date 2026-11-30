@@ -1,6 +1,6 @@
 # PyTorch-for-SAIL 2.13 runtime environment on T-Head SAIL SDK v2.2 (hggcrt3).
 
-ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt2-ubuntu24.04-py312-20261123
+ARG BASE_IMAGE=download.t-head.cn/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-hggcrt3-py312-20261123
 FROM ${BASE_IMAGE}
 
 USER root
