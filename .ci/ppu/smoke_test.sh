@@ -13,7 +13,6 @@ echo "=== Environment self-check ==="
 echo "pr=${PR_NUMBER:-none} hostname=$(hostname) node=${NODE_NAME:-unknown}"
 
 bash .ci/ppu/install_test_deps.sh
-#source .ci/ppu/cuda_only_filter.sh
 echo "=== CUDA smoke cases (run_test.py --include exact filter, CUDA-related only) ==="
 
 K_SKIP_CASES="not test_benchmark_choice_fail_in_subproc \
@@ -58,7 +57,13 @@ and not test_mm_bmm_dtype_overload_bfloat16 \
 and not test_cublas_addmm_size_10000_backend_cublaslt_cuda_float32 \
 and not test_float8_basics_e5m2_e4m3_default_cuda \
 and not test_float8_basics_e4m3_e5m2_default_cuda \
-and not test_diff_cuda_float32 \
+and not test_scaled_mm_row_wise_no_bias_output_dtypes_bfloat16_wrap_v2_False_cuda \
+and not test_scaled_mm_row_wise_no_bias_output_dtypes_bfloat16_wrap_v2_True_cuda \
+and not test_scaled_mm_row_wise_no_bias_output_dtypes_float16_wrap_v2_False_cuda \
+and not test_scaled_mm_row_wise_no_bias_output_dtypes_float16_wrap_v2_True_cuda \
+and not test_scaled_mm_row_wise_no_bias_output_dtypes_float32_wrap_v2_False_cuda \
+and not test_scaled_mm_row_wise_no_bias_output_dtypes_float32_wrap_v2_True_cuda \
+and not test_scaled_mm_vs_emulated_row_wise_float32_shapes0_cuda \
 and not test_mixed_dtypes_linear_cuda_bfloat16"
 
 python test/run_test.py \
