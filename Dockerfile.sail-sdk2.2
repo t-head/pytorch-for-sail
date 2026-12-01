@@ -37,7 +37,7 @@
 # (--entrypoint /bin/bash). Python build deps are pre-installed in this image,
 # so no `pip install -r requirements.txt` step is required.
 
-ARG BASE_IMAGE=download.t-head.cn/docker_release/pytorch:sdk2.2.1-2.10.0-ubuntu24.04-hggcrt3-py312-20261123
+ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
 FROM ${BASE_IMAGE}
 
 USER root
