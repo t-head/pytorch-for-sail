@@ -8,12 +8,15 @@ scikit-build-core layout. This module is imported by ``__main__.py``
 
 from __future__ import annotations
 
+import atexit
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -302,6 +305,30 @@ def _print_sailify_handover(out_dir: str) -> None:
     )
 
 
+_PPU_SDK_2_3 = 20300  # PPU_SDK 2.3 moved cub/thrust under sail::.
+
+
+def _extra_mappings_path(source_root: Path, sdk_version) -> str:
+    """Extra-mapping file for sailify.
+
+    The PPU_SDK >= 2.3 renames (cub under ``sail::`` behind the wrapped
+    namespace) must not run on older SDKs, so they live in their own file and
+    are prepended only from 2.3 on.
+    """
+    third_party = source_root / "third_party"
+    base = third_party / "sailify_torch_extra_mappings.json"
+    from sailify.ppu_sdk_version import version_to_int  # type: ignore[import]
+
+    if not (sdk_version and version_to_int(sdk_version) >= _PPU_SDK_2_3):
+        return str(base)
+    sdk23 = third_party / "sailify_torch_extra_mappings_sdk23.json"
+    mappings = json.loads(sdk23.read_text()) + json.loads(base.read_text())
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump(mappings, fh)
+    atexit.register(Path(fh.name).unlink, missing_ok=True)
+    return fh.name
+
+
 def run_sailify_conversion(
     source_root: Path,
     *,
@@ -351,10 +378,24 @@ def run_sailify_conversion(
         inject_compat_include_ignores = [
             "torch/csrc/inductor/aoti_torch/generated/**",
         ]
-    # Cache validity also depends on injection settings, not just source changes.
+    # Cache validity also depends on injection settings and the PPU SDK, not
+    # just source changes.
+    sailify_src = source_root / "third_party" / "sailify"
+    if not sailify_src.is_dir():
+        raise FileNotFoundError(
+            f"sailify source not found at {sailify_src}. "
+            "Ensure the submodule is checked out."
+        )
+    # Make sailify importable without `pip install -e`
+    if str(sailify_src) not in sys.path:
+        sys.path.insert(0, str(sailify_src))
+    from sailify.ppu_sdk_version import detect_ppu_sdk_version  # type: ignore[import]
+
+    sdk_version = detect_ppu_sdk_version()
     conversion_options = (
         f"inject_compat_include: {inject_compat_include}\n"
         f"inject_compat_include_ignores: {inject_compat_include_ignores!r}\n"
+        f"ppu_sdk_version: {sdk_version}\n"
     )
     marker = Path(out_dir, SAILIFY_MARKER)
     fingerprint = _sailify_fingerprint(source_root)
@@ -379,20 +420,9 @@ def run_sailify_conversion(
             "any edits made there will be lost."
         )
 
-    sailify_src = source_root / "third_party" / "sailify"
-    if not sailify_src.is_dir():
-        raise FileNotFoundError(
-            f"sailify source not found at {sailify_src}. "
-            "Ensure the submodule is checked out."
-        )
-    # Make sailify importable without `pip install -e`
-    if str(sailify_src) not in sys.path:
-        sys.path.insert(0, str(sailify_src))
     from sailify.sailify_python import sailify  # type: ignore[import]
 
-    extra_mapping = str(
-        source_root / "third_party" / "sailify_torch_extra_mappings.json"
-    )
+    extra_mapping = _extra_mappings_path(source_root, sdk_version)
     ignores = [
         "**/third_party/cutlass/include/cutlass/bfloat16.h",
         "**/third_party/cutlass/include/cutlass/half.h",
