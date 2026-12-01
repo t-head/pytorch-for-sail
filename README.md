@@ -205,7 +205,7 @@ The `.sailify_done` marker prevents redundant conversion. Source updates trigger
 
 Prerequisites:
 
-- Docker installed, with network access to pull the base image `download.t-head.cn/docker_release/pytorch:sdk2.2.1-2.13.0-ubuntu24.04-hggcrt3-py312-20261123`.
+- Docker installed, with network access to pull the base image `download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123`.
 - A source checkout with all Git submodules initialized (`git submodule update --init --recursive`).
 - A scratch directory on a large disk (tens of GB free) to hold the out-of-place build tree and the wheel.
 - Building the wheel needs no PPU device; only running it does.
