@@ -11,7 +11,7 @@ ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/si
 ARG SAIL_PACKAGES="\
     triton==3.6.0+v0.3.0.sail2.2.0 \
     # torch commit id: 3ca36da996a9ec9652816bb711df6f17a95a789a,sail2.2.1
-    torch==2.10.0+v0.3.0.sail2.2.1"
+    torch==2.10.0+v0.2.0.sail2.2.0"
 
 
 ARG PCCL_VERSION=2.2.3
@@ -39,6 +39,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
     && rm -rf /var/lib/apt/lists/* \
     && git config --global --add safe.directory '*'
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal \
+    && rustc --version && cargo --version
 
 RUN set -eux; \
     if [ -n "${PCCL_URL:-}" ]; then \
