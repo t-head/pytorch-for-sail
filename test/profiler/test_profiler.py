@@ -254,6 +254,9 @@ with profile(activities=[ProfilerActivity.CUDA]):
         # on ROCm, Gemm shader is hipblaslt Shader, so we use UserArgs_MT to match.
         gemm_string = "userargs_mt" if is_rocm else "gemm"
         device_string = "hip" if is_rocm else "cuda"
+        if not is_rocm and getattr(torch.version, "sail", None) is not None:
+            # SAIL reports native HGGC runtime API names in CPU events.
+            device_string = "hggc"
 
         device_indices = set()
         found_cuda = False
@@ -2981,7 +2984,13 @@ if KinetoStepTracker.current_step() != initial_step + 2 * niters:
         print(events)
         has_memcpy = any("Memcpy" in e.name for e in events)
         self.assertTrue(has_memcpy, "Expected GPU_MEMCPY events")
-        has_runtime = any("cuda" in e.name for e in events)
+        if getattr(torch.version, "sail", None) is not None:
+            has_runtime = any(
+                e.device_type == DeviceType.CPU and e.name.startswith("hggc")
+                for e in events
+            )
+        else:
+            has_runtime = any("cuda" in e.name for e in events)
         self.assertTrue(has_runtime, "Expected CUDA_RUNTIME events")
         has_overhead = any("Lazy Function Loading" in e.name for e in events)
         self.assertFalse(has_overhead)
