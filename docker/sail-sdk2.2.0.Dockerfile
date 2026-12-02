@@ -10,7 +10,6 @@ ARG ALIYUN_PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
 ARG SAIL_PACKAGES="\
     triton==3.6.0+v0.3.0.sail2.2.0 \
-    # torch commit id: 3ca36da996a9ec9652816bb711df6f17a95a789a,sail2.2.1
     torch==2.10.0+v0.3.0.sail2.2.1"
 
 
