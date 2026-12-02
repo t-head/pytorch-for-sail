@@ -1,17 +1,17 @@
-# PyTorch-for-SAIL 2.10 runtime environment on T-Head SAIL SDK v2.2.2 (hggcrt3).
+# PyTorch-for-SAIL 2.10 runtime environment on T-Head SAIL SDK v2.2 (hggcrt3).
 
-ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
 FROM ${BASE_IMAGE}
 
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 ARG ALIYUN_PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
-
-# torch==2.10.0+v0.2.0.gotag.ppu2.2.1, gotag commit==bfff5d5aa518a3585c2dd11d8e4d1c33fa7c268a
 ARG SAIL_PACKAGES="\
     triton==3.6.0+v0.3.0.sail2.2.0 \
-    torch==2.10.0+v0.2.0.sail2.2.0"
+    torch==2.10.0+v0.3.0.sail2.2.1"
+
 
 ARG PCCL_VERSION=2.2.3
 ARG PCCL_HGGCRT=hggcrt3
@@ -19,7 +19,7 @@ ARG PCCL_OS=ubuntu2404
 ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
 ARG PCCL_URL=https://download.t-head.cn/artifactory/ptgai-generic-release/COMM/v${PCCL_VERSION}/${PCCL_TARBALL}
 
-LABEL org.opencontainers.image.title="PyTorch-for-SAIL SDK v2.2.2 runtime" \
+LABEL org.opencontainers.image.title="PyTorch-for-SAIL SDK v2.2.1 runtime" \
       org.opencontainers.image.description="PyTorch-for-SAIL 2.10.0 with triton and PCCL ${PCCL_VERSION} (SAIL / hggcrt3)"
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -38,6 +38,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
     && rm -rf /var/lib/apt/lists/* \
     && git config --global --add safe.directory '*'
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal \
+    && rustc --version && cargo --version
 
 RUN set -eux; \
     if [ -n "${PCCL_URL:-}" ]; then \
@@ -93,21 +97,23 @@ RUN python3 -m pip install --no-cache-dir \
         "intel-openmp==2021.1.1" \
         "iopath==0.1.10" \
         "Jinja2==3.1.2" \
-        "joblib==1.4.0" \
-        "llvmlite==0.44.0" \
+        "joblib==1.1.1" \
+        "llvmlite==0.42.0" \
         "MarkupSafe==2.1.3" \
+        "mkl==2021.1.1" \
+        "mkl-include==2021.1.1" \
         "mpmath==1.2.1" \
         "networkx==3.0" \
         "ninja==1.10.0" \
-        "numba==0.61.0" \
-        "numpy==2.1.0" \
+        "numba==0.59.1" \
+        "numpy==1.26.0" \
         "oauth2client==4.1.3" \
         "packaging==22.0" \
         "Pillow==10.1.0" \
         "pooch==1.6.0" \
         "portalocker==2.6.0" \
         "protobuf==3.20.3" \
-        "pyasn1==0.6.4" \
+        "pyasn1==0.6.5" \
         "pyasn1_modules==0.4.0" \
         "pycparser==2.21" \
         "pyparsing==3.0.8" \
@@ -119,9 +125,9 @@ RUN python3 -m pip install --no-cache-dir \
         "resampy==0.4.2" \
         "rsa==4.9" \
         "safetensors==0.4.0" \
-        "scikit-learn==1.4.2" \
-        "scipy==1.13.1" \
-        "setuptools>=70.1.0" \
+        "scikit-learn==1.3.2" \
+        "scipy==1.11.3" \
+        "setuptools==75.8.0" \
         "six==1.16.0" \
         "sortedcontainers==2.4.0" \
         "SoundFile==0.10.3.post1" \
@@ -132,7 +138,7 @@ RUN python3 -m pip install --no-cache-dir \
         "tlparse==0.3.20" \
         "tokenizers==0.20.3" \
         "tqdm==4.64.0" \
-        "typing-extensions>=4.15" \
+        "typing-extensions==4.11.0" \
         "tzdata==2022.7" \
         "tzlocal==4.2" \
         "uritemplate==3.0.1" \
