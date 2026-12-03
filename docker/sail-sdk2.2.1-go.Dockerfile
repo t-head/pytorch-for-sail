@@ -1,6 +1,6 @@
 # PyTorch-for-SAIL 2.13 runtime environment on T-Head SAIL SDK v2.2 (hggcrt3).
 
-ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.0-hggcrt3-ubuntu24.04-py312-20261005
+ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
 FROM ${BASE_IMAGE}
 
 USER root
@@ -12,9 +12,9 @@ ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/si
 # torch==2.13.0+v0.1.0.gotag.ppu2.2.1, gotag commit==42d9b1c1e902f1e13ead0be76fc2422396db12d0
 ARG SAIL_PACKAGES="\
     triton==3.7.1+v0.1.0.sail2.2.0 \
-    torch==2.13.0+v0.1.0.sail2.2.0"
+    torch==2.13.0+v0.2.0.sail2.2.1"
 
-ARG PCCL_VERSION=2.2.2
+ARG PCCL_VERSION=2.2.3
 ARG PCCL_HGGCRT=hggcrt3
 ARG PCCL_OS=ubuntu2404
 ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
@@ -39,6 +39,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         wget \
     && rm -rf /var/lib/apt/lists/* \
     && git config --global --add safe.directory '*'
+ENV PATH="/root/.cargo/bin:${PATH}"
+RUN curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
+        | sh -s -- -y --no-modify-path --profile minimal \
+    && rustc --version && cargo --version
 
 RUN set -eux; \
     if [ -n "${PCCL_URL:-}" ]; then \
@@ -58,7 +62,6 @@ RUN set -eux; \
     ls -l "${PCCL_LIB_DIR}"/libpccl.so*
 
 RUN python3 -m pip install --no-cache-dir \
-        --index-url ${ALIYUN_PIP_INDEX} \
         "absl-py==2.1.0" \
         "appdirs==1.4.4" \
         "astunparse==1.6.3" \
@@ -94,21 +97,24 @@ RUN python3 -m pip install --no-cache-dir \
         "intel-openmp==2021.1.1" \
         "iopath==0.1.10" \
         "Jinja2==3.1.2" \
-        "joblib==1.4.0" \
-        "llvmlite==0.44.0" \
+        "joblib==1.1.1" \
+        "llvmlite==0.42.0" \
         "MarkupSafe==2.1.3" \
+        "mkl==2021.1.1" \
+        "mkl-include==2021.1.1" \
         "mpmath==1.2.1" \
         "networkx==3.0" \
         "ninja==1.10.0" \
-        "numba==0.61.0" \
-        "numpy==2.1.0" \
+        "numba==0.59.1" \
+        "numpy==1.26.0" \
         "oauth2client==4.1.3" \
         "packaging==22.0" \
         "Pillow==10.1.0" \
+        "pip==24.0" \
         "pooch==1.6.0" \
         "portalocker==2.6.0" \
         "protobuf==3.20.3" \
-        "pyasn1==0.6.4" \
+        "pyasn1==0.6.5" \
         "pyasn1_modules==0.4.0" \
         "pycparser==2.21" \
         "pyparsing==3.0.8" \
@@ -117,12 +123,13 @@ RUN python3 -m pip install --no-cache-dir \
         "pytz-deprecation-shim==0.1.0.post0" \
         "PyYAML==6.0.2" \
         "regex==2022.10.31" \
+        "requests==2.27.1" \
         "resampy==0.4.2" \
         "rsa==4.9" \
         "safetensors==0.4.0" \
-        "scikit-learn==1.4.2" \
-        "scipy==1.13.1" \
-        "setuptools>=70.1.0" \
+        "scikit-learn==1.3.2" \
+        "scipy==1.11.3" \
+        "setuptools==75.8.0" \
         "six==1.16.0" \
         "sortedcontainers==2.4.0" \
         "SoundFile==0.10.3.post1" \
@@ -133,11 +140,12 @@ RUN python3 -m pip install --no-cache-dir \
         "tlparse==0.3.20" \
         "tokenizers==0.20.3" \
         "tqdm==4.64.0" \
-        "typing-extensions>=4.15" \
+        "typing-extensions==4.11.0" \
         "tzdata==2022.7" \
         "tzlocal==4.2" \
         "uritemplate==3.0.1" \
         "urllib3==1.26.16" \
+        "wheel==0.41.0" \
         "zipp==3.8.0"
 
 RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
