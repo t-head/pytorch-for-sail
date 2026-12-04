@@ -2204,6 +2204,30 @@ if(BUILD_TEST)
   endif()
 endif()
 
+# Gate the Zhenwu PPU rowwise FP8 path (_scaled_rowwise_ppu) on build targets that can
+# run it: ppu_15 for SAIL builds, or compute capability >= 8.9 for CUDA-compatible
+# builds. Without AT_PPU_ROWWISE_FP8_ENABLED the helper rejects rowwise calls at
+# runtime instead of dispatching to an unsupported acblasLt configuration.
+if(USE_PPU AND NOT WIN32 AND TARGET torch_cuda)
+  set(_ppu_rowwise_fp8_enabled OFF)
+  if(USE_SAIL)
+    torch_ppu_get_nvcc_gencode_flag(_rowwise_arch_flags)
+    if("ppu_15" IN_LIST _rowwise_arch_flags)
+      set(_ppu_rowwise_fp8_enabled ON)
+    endif()
+  else()
+    torch_cuda_get_nvcc_gencode_flag(_rowwise_arch_flags)
+    foreach(_rowwise_arch_flag IN LISTS _rowwise_arch_flags)
+      if(_rowwise_arch_flag MATCHES "arch=compute_([0-9]+)" AND CMAKE_MATCH_1 GREATER_EQUAL 89)
+        set(_ppu_rowwise_fp8_enabled ON)
+      endif()
+    endforeach()
+  endif()
+  if(_ppu_rowwise_fp8_enabled)
+    target_compile_definitions(torch_cuda PRIVATE AT_PPU_ROWWISE_FP8_ENABLED=1)
+  endif()
+endif()
+
 if(MSVC)
   # This is used to enable the conforming lambda processor in MSVC
   # Which allows us to capture constexpr in lambdas

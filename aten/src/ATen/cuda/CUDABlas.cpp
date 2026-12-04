@@ -11,6 +11,10 @@
 #include <c10/macros/Export.h>
 #include <c10/util/irange.h>
 #include <c10/core/ScalarType.h>
+#if defined(USE_PPU)
+#include <c10/cuda/CUDACachingAllocator.h>
+#include <limits>
+#endif
 
 #include <ATen/cuda/detail/BLASConstants.h>
 #include <ATen/cuda/detail/CublasLtUtils.h>
@@ -1858,6 +1862,14 @@ void scaled_gemm(
     const std::optional<Tensor>& alpha) {
   // Note: see `cublasCommonArgs` for various non-intuitive manipulations
   // of input arguments to this function.
+#if defined(USE_PPU)
+  // The SDK's rowwise bias epilogue is unreliable; _scaled_rowwise_ppu applies
+  // bias in FP32 after the GEMM, so no bias pointer may reach Lt here.
+  const bool ppu_rowwise = mat1_scaling_type == ScalingType::RowWise &&
+      mat2_scaling_type == ScalingType::RowWise;
+  TORCH_CHECK(!ppu_rowwise || bias_ptr == nullptr,
+      "Zhenwu PPU rowwise bias must be applied after the FP32 Lt result");
+#endif
   const auto computeType = CUBLAS_COMPUTE_32F;
   const auto scaleType = CUDA_R_32F;
   // Note: alpha_val may change later depending on user-passed argument
@@ -2037,6 +2049,22 @@ void scaled_gemm(
     TORCH_CHECK(found, "could not find valid hipblaslt solution");
 #endif // ifndef USE_ROCM
   }
+#if defined(USE_PPU)
+  // The rowwise heuristic may pick an algorithm needing more workspace than the
+  // default preference; allocate the exact size and keep it alive until
+  // cublasLtMatmul below completes.
+  c10::DataPtr rowwise_workspace;
+  if (ppu_rowwise) {
+    TORCH_CUDABLAS_CHECK(heuristicResult.state);
+    if (heuristicResult.workspaceSize > ltworkspace.size) {
+      TORCH_CHECK(heuristicResult.workspaceSize <= static_cast<size_t>(std::numeric_limits<int64_t>::max()),
+          "Zhenwu PPU rowwise Lt workspace exceeds allocator range");
+      rowwise_workspace = c10::cuda::CUDACachingAllocator::get()->allocate(heuristicResult.workspaceSize);
+      ltworkspace.ptr = rowwise_workspace.get();
+      ltworkspace.size = heuristicResult.workspaceSize;
+    }
+  }
+#endif
   cublasStatus_t cublasStatus = cublasLtMatmul(
       ltHandle,
       computeDesc.descriptor(),

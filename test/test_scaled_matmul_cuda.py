@@ -1266,6 +1266,483 @@ class TestFP8Matmul(TestCase):
             out_fp8.to(torch.float32), torch.full((M, N), K * (fill_value**2), device=device)
         )
 
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("input_dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
+    @parametrize("output_bias", [
+        (torch.bfloat16, None), (torch.float16, None), (torch.float32, None),
+        (torch.bfloat16, torch.float32), (torch.bfloat16, torch.bfloat16),
+        (torch.float16, torch.float32), (torch.float16, torch.bfloat16),
+        (torch.float16, torch.float16),
+    ])
+    @parametrize("use_fast_accum", [False, True])
+    @parametrize("layout", ["contiguous", "padded", "offset"])
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("shape", [(15, 32, 16), (65, 80, 48), (128, 96, 128)])
+    def test_float8_rowwise_scaling_ppu(
+        self, device, input_dtype, output_bias, use_fast_accum, layout, wrap_v2, shape
+    ):
+        output_dtype, bias_dtype = output_bias
+        m, n, k = shape
+        a = (torch.arange(m * k, device=device).reshape(m, k) % 3 - 1).to(input_dtype)
+        b_nk = ((torch.arange(n * k, device=device).reshape(n, k) * 2 + 1) % 3 - 1).to(torch.float8_e4m3fn)
+        if layout == "padded":
+            a_storage = torch.empty((m, k + 16), dtype=input_dtype, device=device)
+            b_storage = torch.empty((n, k + 16), dtype=b_nk.dtype, device=device)
+            a_storage[:, :k].copy_(a)
+            b_storage[:, :k].copy_(b_nk)
+            a, b_nk = a_storage[:, :k], b_storage[:, :k]
+        elif layout == "offset":
+            a_storage = torch.empty(m * k + 1, dtype=input_dtype, device=device)
+            b_storage = torch.empty(n * k + 1, dtype=b_nk.dtype, device=device)
+            a_storage[1:].view(m, k).copy_(a)
+            b_storage[1:].view(n, k).copy_(b_nk)
+            a, b_nk = a_storage[1:].view(m, k), b_storage[1:].view(n, k)
+        scale_a = torch.pow(2.0, torch.arange(m, device=device).float() % 5 - 2).view(m, 1)
+        scale_b = torch.pow(2.0, torch.arange(n, device=device).float() % 4 - 1).view(1, n)
+        bias = (torch.arange(n, device=device) % 3 * 0.125).to(bias_dtype) if bias_dtype is not None else None
+        expected = (a.cpu().float() @ b_nk.cpu().float().t()) * scale_a.cpu() * scale_b.cpu()
+        if bias is not None:
+            expected = expected + bias.cpu().float()
+        actual = scaled_mm_wrap(
+            a, b_nk.t(), scale_a=scale_a, scale_b=scale_b,
+            scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise,
+            bias=bias, out_dtype=output_dtype, use_fast_accum=use_fast_accum, wrap_v2=wrap_v2,
+        )
+        self.assertEqual(actual.cpu(), expected.to(output_dtype), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("input_dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
+    @parametrize("output_dtype", [torch.bfloat16, torch.float16, torch.float32])
+    @parametrize("use_fast_accum", [False, True])
+    @parametrize("wrap_v2", [False, True])
+    def test_float8_rowwise_scaling_ppu_random(self, device, input_dtype, output_dtype, use_fast_accum, wrap_v2):
+        torch.manual_seed(0)
+        a_cpu = (torch.randn(65, 128) * 0.5).to(input_dtype)
+        b_cpu = (torch.randn(80, 128) * 0.5).to(torch.float8_e4m3fn)
+        sa = torch.linspace(0.25, 1.75, 65).view(65, 1)
+        sb = torch.linspace(1.5, 0.125, 80).view(1, 80)
+        expected = ((a_cpu.float() @ b_cpu.float().t()) * sa * sb).to(output_dtype)
+        actual = scaled_mm_wrap(
+            a_cpu.to(device), b_cpu.to(device).t(), scale_a=sa.to(device), scale_b=sb.to(device),
+            scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise,
+            out_dtype=output_dtype, use_fast_accum=use_fast_accum, wrap_v2=wrap_v2,
+        )
+        self.assertEqual(actual.cpu(), expected, atol=0.015625, rtol=0.01)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("with_bias", [False, True])
+    @parametrize("shape", [(16, 32, 0), (0, 32, 16), (16, 0, 32)])
+    def test_float8_rowwise_scaling_ppu_empty(self, device, wrap_v2, with_bias, shape):
+        m, n, k = shape
+        a = torch.empty((m, k), device=device, dtype=torch.float8_e4m3fn)
+        b = torch.empty((n, k), device=device, dtype=torch.float8_e4m3fn).t()
+        sa = torch.full((m, 1), 0.5, device=device)
+        sb = torch.full((1, n), 2.0, device=device)
+        bias = torch.full((n,), 0.125, device=device, dtype=torch.bfloat16) if with_bias else None
+        actual = scaled_mm_wrap(
+            a, b, scale_a=sa, scale_b=sb, bias=bias, out_dtype=torch.bfloat16,
+            scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+        )
+        self.assertEqual(actual, torch.full((m, n), 0.125 if with_bias else 0.0, device=device, dtype=torch.bfloat16),
+                         atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("with_bias", [False, True])
+    @parametrize("layout", ["contiguous", "offset"])
+    def test_float8_rowwise_scaling_ppu_stream(self, device, wrap_v2, with_bias, layout):
+        stream = torch.cuda.Stream(device=device)
+        with torch.cuda.stream(stream):
+            a = torch.ones((16, 32), device=device).to(torch.float8_e4m3fn)
+            b_nk = torch.ones((32, 32), device=device).to(torch.float8_e4m3fn)
+            if layout == "offset":
+                a_storage = torch.empty(16 * 32 + 1, device=device, dtype=a.dtype)
+                b_storage = torch.empty(32 * 32 + 1, device=device, dtype=b_nk.dtype)
+                a_storage[1:].view(16, 32).copy_(a)
+                b_storage[1:].view(32, 32).copy_(b_nk)
+                a, b_nk = a_storage[1:].view(16, 32), b_storage[1:].view(32, 32)
+            bias = torch.full((32,), 0.125, device=device) if with_bias else None
+            actual = scaled_mm_wrap(
+                a, b_nk.t(), scale_a=torch.full((16, 1), 0.5, device=device),
+                scale_b=torch.full((1, 32), 0.25, device=device), bias=bias, out_dtype=torch.bfloat16,
+                scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+            )
+        stream.synchronize()
+        self.assertEqual(actual.cpu(), torch.full((16, 32), 4.125 if with_bias else 4.0, dtype=torch.bfloat16), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    def test_float8_rowwise_scaling_ppu_devices(self, device, wrap_v2):
+        if torch.cuda.device_count() < 2:
+            self.skipTest("requires two devices")
+        a = torch.ones((16, 32), device=device).to(torch.float8_e4m3fn)
+        other = (a.get_device() + 1) % torch.cuda.device_count()
+        b = torch.ones((32, 32), device=device).to(torch.float8_e4m3fn).t()
+        sa = torch.ones((16, 1), device=device)
+        sb = torch.ones((1, 32), device=device)
+        with torch.cuda.device(other):
+            actual = scaled_mm_wrap(
+                a, b, scale_a=sa, scale_b=sb, out_dtype=torch.bfloat16,
+                scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+            )
+            self.assertEqual(torch.cuda.current_device(), other)
+        self.assertEqual(actual.cpu(), torch.full((16, 32), 32.0, dtype=torch.bfloat16), atol=0, rtol=0)
+        with torch.cuda.device(other):
+            with self.assertRaises(RuntimeError):
+                scaled_mm_wrap(
+                    a, b, scale_a=sa, scale_b=sb.to(f"cuda:{other}"), out_dtype=torch.bfloat16,
+                    scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+                )
+            self.assertEqual(torch.cuda.current_device(), other)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("invalid", [
+        "scale_device", "scale_dtype", "scale_shape", "scale_stride", "weight_dtype",
+        "fp32_bias", "fp16_bias", "bias_device", "bias_dtype", "bias_shape", "bias_stride",
+    ])
+    @parametrize("shape", [(16, 32, 32), (16, 32, 0), (0, 32, 16), (16, 0, 32)])
+    def test_float8_rowwise_scaling_ppu_invalid(self, device, wrap_v2, invalid, shape):
+        m, n, k = shape
+        a = torch.empty((m, k), device=device, dtype=torch.float8_e4m3fn)
+        b = torch.empty((n, k), device=device, dtype=torch.float8_e4m3fn).t()
+        sa = torch.ones((m, 1), device=device)
+        sb = torch.ones((1, n), device=device)
+        bias, output_dtype = None, torch.bfloat16
+        if invalid == "scale_device":
+            sa = sa.cpu()
+        elif invalid == "scale_dtype":
+            sa = sa.double()
+        elif invalid == "scale_shape":
+            sa = sa.t()
+        elif invalid == "scale_stride":
+            sa = torch.ones((m, 2), device=device)[:, :1]
+        elif invalid == "weight_dtype":
+            b = b.to(torch.float8_e5m2)
+        elif invalid == "fp32_bias":
+            bias, output_dtype = torch.ones(n, device=device), torch.float32
+        elif invalid == "fp16_bias":
+            bias = torch.ones(n, device=device, dtype=torch.float16)
+        elif invalid == "bias_device":
+            bias = torch.ones(n, dtype=torch.bfloat16)
+        elif invalid == "bias_dtype":
+            bias = torch.ones(n, device=device, dtype=torch.float64)
+        elif invalid == "bias_shape":
+            bias = torch.ones((1, n), device=device, dtype=torch.bfloat16)
+        else:
+            bias = torch.ones(2 * n, device=device, dtype=torch.bfloat16)[::2]
+        with self.assertRaises((RuntimeError, ValueError)):
+            scaled_mm_wrap(
+                a, b, scale_a=sa, scale_b=sb, bias=bias, out_dtype=output_dtype,
+                scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+            )
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("output_dtype", [torch.bfloat16, torch.float16])
+    @parametrize("use_fast_accum", [False, True])
+    @parametrize("rounding_case", [False, True])
+    def test_float8_rowwise_scaling_ppu_bias_precision(self, device, wrap_v2, output_dtype, use_fast_accum, rounding_case):
+        a = torch.ones((16, 32), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((32, 32), device=device).to(torch.float8_e4m3fn).t()
+        sa = torch.full((16, 1), 0.5, device=device)
+        sb = torch.full((1, 32), 0.0625, device=device)
+        bias = torch.linspace(-0.4999, 0.4999, 32, device=device, dtype=torch.float32)
+        if rounding_case:
+            exponent = -4 if output_dtype == torch.bfloat16 else -6
+            values = torch.zeros((16, 16), device=device)
+            values[:, 0], values[:, 1] = 1.0, 2.0 ** exponent
+            a, b = values.to(torch.float8_e4m3fn), values.to(torch.float8_e4m3fn).t()
+            sa, sb = torch.ones((16, 1), device=device), torch.ones((1, 16), device=device)
+            bias = -torch.ones(16, device=device, dtype=output_dtype)
+        actual = scaled_mm_wrap(
+            a, b, scale_a=sa, scale_b=sb, bias=bias, out_dtype=output_dtype,
+            scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise,
+            use_fast_accum=use_fast_accum, wrap_v2=wrap_v2,
+        )
+        expected = ((a.cpu().float() @ b.cpu().float()) * sa.cpu() * sb.cpu() + bias.cpu().float()).to(output_dtype)
+        self.assertEqual(actual.cpu(), expected, atol=0, rtol=0)
+        if rounding_case:
+            self.assertEqual(actual.cpu(), torch.full((16, 16), 2.0 ** (2 * exponent), dtype=output_dtype), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("input_dtype", [torch.float8_e4m3fn, torch.float8_e5m2])
+    def test_float8_rowwise_scaling_ppu_identity(self, device, wrap_v2, input_dtype):
+        a = (torch.arange(256, device=device).reshape(16, 16) % 3 - 1).to(input_dtype)
+        b = torch.eye(16, device=device).to(torch.float8_e4m3fn).t()
+        actual = scaled_mm_wrap(
+            a, b, torch.ones((16, 1), device=device), torch.ones((1, 16), device=device),
+            scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise,
+            out_dtype=torch.bfloat16, wrap_v2=wrap_v2,
+        )
+        self.assertEqual(actual, a.to(torch.bfloat16), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("layout", ["padded", "offset"])
+    @parametrize("output_bias", [
+        (torch.bfloat16, None), (torch.float16, None), (torch.float32, None),
+        (torch.bfloat16, torch.float32), (torch.float16, torch.float16),
+    ])
+    def test_float8_rowwise_scaling_ppu_out(self, device, wrap_v2, layout, output_bias):
+        dtype, bias_dtype = output_bias
+        a = torch.ones((15, 16), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((32, 16), device=device).to(torch.float8_e4m3fn).t()
+        sa = torch.full((15, 1), 0.5, device=device)
+        sb = torch.full((1, 32), 0.25, device=device)
+        bias = torch.full((32,), 0.125, dtype=bias_dtype, device=device) if bias_dtype else None
+        storage = torch.full((15, 33) if layout == "padded" else (482,), -7, dtype=dtype, device=device)
+        out = storage[:, :32] if layout == "padded" else storage[1:-1].view(15, 32)
+        ptr, stride = out.data_ptr(), out.stride()
+        if wrap_v2:
+            actual = torch.ops.aten._scaled_mm_v2.out(
+                a, b, [sa], [ScalingType.RowWise.value], [], [sb], [ScalingType.RowWise.value], [],
+                bias, dtype, out=out,
+            )
+        else:
+            actual = torch.ops.aten._scaled_mm.out(a, b, sa, sb, bias=bias, out_dtype=dtype, out=out)
+        self.assertEqual(actual.data_ptr(), ptr)
+        self.assertEqual(actual.stride(), stride)
+        self.assertEqual(actual, torch.full((15, 32), 2.125 if bias is not None else 2.0, device=device, dtype=dtype),
+                         atol=0, rtol=0)
+        untouched = storage[:, 32] if layout == "padded" else storage[[0, -1]]
+        self.assertEqual(untouched, torch.full_like(untouched, -7), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("k", [0, 16])
+    @parametrize("with_bias", [False, True])
+    @parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+    def test_float8_rowwise_scaling_ppu_special_scales(self, device, wrap_v2, k, with_bias, dtype):
+        a = torch.ones((16, k), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((16, k), device=device).to(torch.float8_e4m3fn).t()
+        sa = torch.tensor([0.0, float("nan"), float("inf"), -float("inf")] * 4).view(16, 1)
+        sb = torch.tensor([1.0, 0.0, -1.0, 2.0] * 4).view(1, 16)
+        bias = torch.full((16,), 0.125, device=device, dtype=dtype) if with_bias and dtype != torch.float32 else None
+        expected = torch.full((16, 16), float(k)) * sa * sb
+        if bias is not None:
+            expected += bias.cpu().float()
+        actual = scaled_mm_wrap(
+            a, b, sa.to(device), sb.to(device), bias=bias, out_dtype=dtype,
+            scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+        )
+        self.assertEqual(actual.cpu(), expected.to(dtype), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("empty", [False, True])
+    @parametrize("invalid", ["input_device", "input_dtype", "input_dim", "input_stride", "weight_stride", "k", "n", "output_dtype"])
+    def test_float8_rowwise_scaling_ppu_invalid_matrix(self, device, wrap_v2, empty, invalid):
+        m, n, k = (0 if empty else 16), (17 if invalid == "n" else 32), (17 if invalid == "k" else 16)
+        a = torch.ones((m, k), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((n, k), device=device).to(torch.float8_e4m3fn).t()
+        sa, sb = torch.ones((m, 1), device=device), torch.ones((1, n), device=device)
+        dtype = torch.bfloat16
+        if invalid == "input_device":
+            b = b.cpu()
+        elif invalid == "input_dtype":
+            a = a.float()
+        elif invalid == "input_dim":
+            a = a.unsqueeze(0)
+        elif invalid == "input_stride":
+            a = torch.empty((m, k * 2), dtype=a.dtype, device=device)[:, ::2]
+        elif invalid == "weight_stride":
+            b = torch.empty((n, k * 2), dtype=b.dtype, device=device)[:, ::2].t()
+        elif invalid == "output_dtype":
+            dtype = torch.float8_e4m3fn
+        with self.assertRaises((RuntimeError, ValueError)):
+            scaled_mm_wrap(a, b, sa, sb, out_dtype=dtype, scale_recipe_a=ScalingType.RowWise,
+                           scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("empty", [False, True])
+    @parametrize("invalid", ["scale_list", "scale_list_empty", "recipe", "swizzle", "swizzle_length", "contraction", "contraction_length"])
+    def test_float8_rowwise_scaling_ppu_v2_invalid_recipe(self, device, empty, invalid):
+        m = 0 if empty else 16
+        a = torch.ones((m, 16), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((16, 16), device=device).to(torch.float8_e4m3fn).t()
+        sa, sb = torch.ones((m, 1), device=device), torch.ones((1, 16), device=device)
+        scales, recipe, swizzle, contraction = [sa], [ScalingType.RowWise.value], [], []
+        if invalid == "scale_list":
+            scales = [sa, sa]
+        elif invalid == "scale_list_empty":
+            scales = []
+        elif invalid == "recipe":
+            recipe = [999]
+        elif invalid == "swizzle":
+            swizzle = [SwizzleType.SWIZZLE_32_4_4.value]
+        elif invalid == "swizzle_length":
+            swizzle = [SwizzleType.NO_SWIZZLE.value] * 2
+        elif invalid == "contraction":
+            contraction = [1, 1]
+        else:
+            contraction = [1]
+        with self.assertRaises((RuntimeError, ValueError, IndexError)):
+            torch.ops.aten._scaled_mm_v2(
+                a, b, scales, recipe, swizzle, [sb], [ScalingType.RowWise.value], [],
+                None, torch.bfloat16, contraction,
+            )
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("empty", [False, True])
+    @parametrize("invalid", [None, "shape", "dtype", "device", "output_dtype"])
+    def test_float8_rowwise_scaling_ppu_scale_result(self, device, empty, invalid):
+        m = 0 if empty else 16
+        a = torch.ones((m, 16), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((32, 16), device=device).to(torch.float8_e4m3fn).t()
+        sa, sb = torch.ones((m, 1), device=device), torch.ones((1, 32), device=device)
+        result_scale = torch.full((), 7.0, device=device)
+        if invalid == "shape":
+            result_scale = result_scale.expand(2)
+        elif invalid == "dtype":
+            result_scale = result_scale.double()
+        elif invalid == "device":
+            result_scale = result_scale.cpu()
+        out = torch.empty((m, 32), device=device, dtype=torch.bfloat16)
+        with self.assertRaises(RuntimeError) if invalid else contextlib.nullcontext():
+            actual = torch.ops.aten._scaled_mm.out(
+                a, b, sa, sb, scale_result=result_scale,
+                out_dtype=torch.float16 if invalid == "output_dtype" else torch.bfloat16, out=out,
+            )
+            if invalid is None:
+                self.assertEqual(actual, torch.full_like(out, 16.0), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu) or IS_WINDOWS, "Zhenwu PPU-specific rowwise coverage")
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("shape", [(16, 32, 16), (16, 32, 0), (0, 32, 16), (16, 0, 32)])
+    def test_float8_rowwise_scaling_ppu_unsupported_device(self, device, wrap_v2, shape):
+        if torch.cuda.get_device_capability(device) >= (8, 9):
+            self.skipTest("requires a device with compute capability < 8.9")
+        m, n, k = shape
+        a = torch.empty((m, k), dtype=torch.float8_e4m3fn).to(device)
+        b = torch.empty((n, k), dtype=torch.float8_e4m3fn).to(device).t()
+        sa, sb = torch.ones(m, 1).to(device), torch.ones(1, n).to(device)
+        # Both entries keep the upstream device gate before the Zhenwu PPU rowwise dispatch.
+        with self.assertRaisesRegex(RuntimeError, r"torch\._scaled_mm is only supported on CUDA devices"):
+            scaled_mm_wrap(
+                a, b, scale_a=sa, scale_b=sb, out_dtype=torch.bfloat16,
+                scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise, wrap_v2=wrap_v2,
+            )
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @skipIfTorchDynamo("error message checks rely on eager exception types")
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("use_fast_accum", [False, True])
+    @parametrize("unsupported", ["weight_dtype", "a_layout", "b_layout", "k", "n"])
+    def test_float8_rowwise_scaling_ppu_no_fallback(self, device, wrap_v2, use_fast_accum, unsupported):
+        m, n, k = 16, (17 if unsupported == "n" else 32), (17 if unsupported == "k" else 16)
+        a = torch.ones((m, k), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((n, k), device=device).to(torch.float8_e4m3fn).t()
+        error = "Zhenwu PPU rowwise GEMM requires K and N divisible by 16"
+        if unsupported == "weight_dtype":
+            b = b.to(torch.float8_e5m2)
+            error = "Rowwise mat2 must be Float8_e4m3fn"
+        elif unsupported == "a_layout":
+            a = a.t().contiguous().t()
+            error = "Rowwise mat1 must be row-major"
+        elif unsupported == "b_layout":
+            b = b.contiguous()
+            error = "Rowwise mat2 must be column-major"
+        with self.assertRaisesRegex(RuntimeError, error):
+            scaled_mm_wrap(
+                a, b, torch.ones((m, 1), device=device), torch.ones((1, n), device=device),
+                scale_recipe_a=ScalingType.RowWise, scale_recipe_b=ScalingType.RowWise,
+                out_dtype=torch.bfloat16, use_fast_accum=use_fast_accum, wrap_v2=wrap_v2,
+            )
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific rowwise coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @skipIfTorchDynamo("error message checks rely on eager exception types")
+    @parametrize("empty", [False, True])
+    @parametrize("side", ["a", "b"])
+    @parametrize("unsupported", ["tensorwise", "two_level", "missing"])
+    def test_float8_rowwise_scaling_ppu_v2_no_fallback(self, device, empty, side, unsupported):
+        m = 0 if empty else 16
+        a = torch.ones((m, 16), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((32, 16), device=device).to(torch.float8_e4m3fn).t()
+        scales_a, scales_b = [torch.ones((m, 1), device=device)], [torch.ones((1, 32), device=device)]
+        recipe_a, recipe_b = [ScalingType.RowWise.value], [ScalingType.RowWise.value]
+        scales, recipe = (scales_a, recipe_a) if side == "a" else (scales_b, recipe_b)
+        if unsupported == "tensorwise":
+            scales[:] = [torch.ones((), device=device)]
+            recipe[:] = [ScalingType.TensorWise.value]
+        elif unsupported == "two_level":
+            scales.append(torch.ones((), device=device))
+            recipe.append(ScalingType.TensorWise.value)
+        else:
+            scales.clear()
+            recipe.clear()
+        with self.assertRaisesRegex(
+            ValueError, r"unsupported recipe\(s\)|requires single-level RowWise scaling on both inputs"
+        ):
+            torch.ops.aten._scaled_mm_v2(
+                a, b, scales_a, recipe_a, [], scales_b, recipe_b, [], None, torch.bfloat16,
+            )
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific scaling coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @parametrize("wrap_v2", [False, True])
+    @parametrize("shape", [(16, 32, 0), (0, 32, 16), (16, 0, 32)])
+    def test_float8_tensorwise_scaling_ppu_empty_unchanged(self, device, wrap_v2, shape):
+        m, n, k = shape
+        a = torch.empty((m, k), device=device, dtype=torch.float8_e4m3fn)
+        b = torch.empty((n, k), device=device, dtype=torch.float8_e4m3fn).t()
+        actual = scaled_mm_wrap(
+            a, b, torch.ones((), device=device), torch.ones((), device=device),
+            scale_recipe_a=ScalingType.TensorWise, scale_recipe_b=ScalingType.TensorWise,
+            out_dtype=torch.bfloat16, wrap_v2=wrap_v2,
+        )
+        self.assertEqual(actual, torch.zeros((m, n), device=device, dtype=torch.bfloat16), atol=0, rtol=0)
+
+    @onlyCUDA
+    @unittest.skipIf(not (torch.version.sail or torch.version.ppu), "Zhenwu PPU-specific scaling coverage")
+    @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
+    @skipIfTorchDynamo("error message checks rely on eager exception types")
+    @parametrize("wrap_v2", [False, True])
+    def test_float8_tensorwise_scaling_ppu_bias_unchanged(self, device, wrap_v2):
+        a = torch.ones((16, 16), device=device).to(torch.float8_e4m3fn)
+        b = torch.ones((32, 16), device=device).to(torch.float8_e4m3fn).t()
+        with self.assertRaisesRegex((RuntimeError, ValueError), "Bias must be BFloat16 or Half"):
+            scaled_mm_wrap(
+                a, b, torch.ones((), device=device), torch.ones((), device=device),
+                scale_recipe_a=ScalingType.TensorWise, scale_recipe_b=ScalingType.TensorWise,
+                bias=torch.ones(32, device=device, dtype=torch.float32),
+                out_dtype=torch.bfloat16, wrap_v2=wrap_v2,
+            )
+
     @unittest.skipIf(not PLATFORM_SUPPORTS_FP8 or IS_WINDOWS, f8_msg)
     @skipIfTorchDynamo("error message checks rely on eager exception types")
     def test_float8_error_messages(self, device) -> None:

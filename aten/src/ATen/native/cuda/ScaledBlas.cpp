@@ -11,6 +11,11 @@
 #include <ATen/OpMathType.h>
 #include <ATen/TensorUtils.h>
 #include <ATen/cuda/CUDABlas.h>
+#if defined(USE_PPU)
+#include <algorithm>
+#include <limits>
+#include <c10/cuda/CUDAGuard.h>
+#endif
 #include <ATen/native/ScaledBlasUtils.h>
 #include <ATen/native/cuda/ScaledBlasDeviceUtils.h>
 #include <ATen/cuda/tunable/Tunable.h>
@@ -429,6 +434,109 @@ _scaled_gemm(
 }
 
 
+#if defined(USE_PPU)
+// Zhenwu PPU replacement for the upstream CUTLASS rowwise path: the Zhenwu PPU toolchain has
+// no f8f8bf16_rowwise kernels, so rowwise FP8 GEMM runs through acblasLt with
+// OUTER_VEC_32F scaling instead. Accumulation is always FP32 (use_fast_accum is
+// ignored), and bias is added in FP32 after the GEMM because the SDK's rowwise
+// bias epilogue is unreliable. Input constraints mirror the upstream CUTLASS
+// kernel: A row-major e4m3/e5m2, B column-major e4m3, FP32 [M,1]/[1,N] scales.
+Tensor& _scaled_rowwise_ppu(
+    const Tensor& a, const Tensor& b,
+    const Tensor& scale_a, const Tensor& scale_b,
+    const std::optional<Tensor>& bias, [[maybe_unused]] bool use_fast_accum, Tensor& out) {
+  TORCH_CHECK(a.dim() == 2 && b.dim() == 2, "Rowwise inputs must be matrices");
+  TORCH_CHECK(a.is_cuda() && b.device() == a.device(),
+      "Rowwise inputs must be on the same GPU");
+  TORCH_CHECK(scale_a.device() == a.device() && scale_b.device() == a.device() &&
+      out.device() == a.device(), "Rowwise scales and output must be on the input device");
+  c10::cuda::CUDAGuard device_guard(a.device());
+#ifndef AT_PPU_ROWWISE_FP8_ENABLED
+  TORCH_CHECK(false,
+      "Rowwise scaling is not currently supported by this build; requires ppu_15 "
+      "or a CUDA-compatible target with compute capability >= 8.9");
+#endif
+  TORCH_CHECK(a.scalar_type() == kFloat8_e4m3fn || a.scalar_type() == kFloat8_e5m2,
+      "Rowwise mat1 must be Float8_e4m3fn or Float8_e5m2");
+  TORCH_CHECK(b.scalar_type() == kFloat8_e4m3fn, "Rowwise mat2 must be Float8_e4m3fn");
+  TORCH_CHECK(a.size(1) == b.size(0), "Rowwise input shapes cannot be multiplied");
+  // acblasLt takes int32 dimensions; reject larger shapes instead of narrowing.
+  TORCH_CHECK(a.size(0) <= std::numeric_limits<int32_t>::max() &&
+      a.size(1) <= std::numeric_limits<int32_t>::max() &&
+      b.size(1) <= std::numeric_limits<int32_t>::max(),
+      "Zhenwu PPU rowwise GEMM dimensions exceed int32 range");
+  TORCH_CHECK(a.size(1) % 16 == 0 && b.size(1) % 16 == 0,
+      "Zhenwu PPU rowwise GEMM requires K and N divisible by 16");
+  TORCH_CHECK(a.stride(1) == 1 && a.stride(0) >= a.size(1),
+      "Rowwise mat1 must be row-major");
+  TORCH_CHECK(b.stride(0) == 1 && b.stride(1) >= b.size(0),
+      "Rowwise mat2 must be column-major");
+  TORCH_CHECK(scale_a.scalar_type() == kFloat && scale_b.scalar_type() == kFloat,
+      "Rowwise scales must be float32");
+  TORCH_CHECK(scale_a.dim() == 2 && scale_b.dim() == 2,
+      "Rowwise scales must be two-dimensional");
+  TORCH_CHECK(scale_a.size(0) == a.size(0) && scale_a.size(1) == 1 &&
+      scale_b.size(0) == 1 && scale_b.size(1) == b.size(1),
+      "Rowwise scale shapes must be [M, 1] and [1, N]");
+  TORCH_CHECK(scale_a.is_contiguous() && scale_b.is_contiguous() &&
+      scale_a.stride(0) == 1 && scale_b.stride(1) == 1,
+      "Rowwise scales must be contiguous vectors");
+  TORCH_CHECK(out.scalar_type() == kBFloat16 || out.scalar_type() == kHalf ||
+      out.scalar_type() == kFloat, "Output dtype must be bfloat16, float16, or float32");
+  if (bias.has_value()) {
+    TORCH_CHECK(bias->device() == a.device(), "Bias must be on the input device");
+    TORCH_CHECK(bias->scalar_type() == kFloat || bias->scalar_type() == kBFloat16 ||
+        bias->scalar_type() == kHalf, "Bias must be float32, bfloat16, or float16");
+    TORCH_CHECK(bias->dim() == 1 && bias->size(0) == b.size(1), "Bias must have shape [N]");
+    TORCH_CHECK(bias->is_contiguous() && bias->stride(0) == 1, "Bias must be contiguous");
+    TORCH_CHECK(out.scalar_type() != kFloat, "Bias is not supported when out_dtype is set to Float32");
+    TORCH_CHECK(bias->scalar_type() != kHalf || out.scalar_type() == kHalf,
+        "Output should be Float16 when bias is Float16");
+  }
+  at::native::resize_output(out, {a.size(0), b.size(1)});
+  TORCH_CHECK(out.dim() == 2 && out.stride(1) == 1 && out.stride(0) >= out.size(1),
+      "Rowwise output must be row-major");
+  if (out.numel() == 0) {
+    return out;
+  }
+  if (a.size(1) == 0) {
+    // K=0 yields zeros, but still apply the scales so Inf/NaN scale entries
+    // propagate with IEEE semantics, matching the non-empty GEMM path.
+    out.zero_().mul_(scale_a).mul_(scale_b);
+    if (bias.has_value()) {
+      out.add_(*bias);
+    }
+    return out;
+  }
+  // acblasLt requires densely packed, 16-byte-aligned operands; clone only when
+  // the input does not already satisfy that.
+  const auto dense_aligned = [](const Tensor& tensor) {
+    return tensor.is_contiguous() && tensor.stride(0) == tensor.size(1) &&
+        reinterpret_cast<uintptr_t>(tensor.data_ptr()) % 16 == 0;
+  };
+  auto packed_a = dense_aligned(a) ? a : a.clone(at::MemoryFormat::Contiguous);
+  const auto dense_aligned_col = [](const Tensor& tensor) {
+    return tensor.stride(0) == 1 && tensor.stride(1) == tensor.size(0) &&
+        reinterpret_cast<uintptr_t>(tensor.data_ptr()) % 16 == 0;
+  };
+  // Transpose-clone-transpose produces a dense column-major copy of B.
+  auto packed_b = dense_aligned_col(b) ? b : b.t().clone(at::MemoryFormat::Contiguous).t();
+  auto result = bias.has_value()
+      ? at::empty({a.size(0), b.size(1)}, out.options().dtype(kFloat))
+      : dense_aligned(out) ? out : at::empty({a.size(0), b.size(1)}, out.options());
+  // Keep bias in FP32 until the final output conversion; do not use Lt's bias epilogue.
+  _scaled_gemm(packed_a, packed_b, scale_a, scale_b,
+      ScalingType::RowWise, ScalingType::RowWise, std::nullopt, false, result);
+  if (bias.has_value()) {
+    result.add_(*bias);
+  }
+  if (!result.is_same(out)) {
+    out.copy_(result);
+  }
+  return out;
+}
+#endif
+
 // NOTE(slayton58): This is defined as part of the _v2 code (way) below - declare the signature here
 //                  to help cleanup v1 call structure.
 Tensor&
@@ -504,6 +612,16 @@ _scaled_mm_out_cuda(const Tensor& mat1, const Tensor& mat2,
        "scale_result must be a float scalar");
   TORCH_CHECK(!bias || bias->numel() == mat2.sizes()[1], "Bias must be size ", mat2.sizes()[1],
        " but got ", bias->numel());
+#if defined(USE_PPU)
+  // On compute 8.9 upstream rowwise scaling relies on CUTLASS sm89 kernels that
+  // the Zhenwu PPU toolchain does not provide; route the rowwise pair to the acblasLt
+  // helper, which enforces its own shape/dtype/layout constraints.
+  if (scaling_choice_a == ScalingType::RowWise && scaling_choice_b == ScalingType::RowWise) {
+    TORCH_CHECK(!out_dtype || *out_dtype == out.scalar_type(), "out_dtype must match output matrix type");
+    TORCH_CHECK(!scale_result || scale_result->device() == mat1.device(), "scale_result must be on the input device");
+    return _scaled_rowwise_ppu(mat1, mat2, scale_a, scale_b, bias, use_fast_accum, out);
+  }
+#endif
   TORCH_CHECK(
       mat1.sizes()[1] % 16 == 0,
       "Expected trailing dimension of mat1 to be divisible by 16 ",
@@ -1313,6 +1431,39 @@ TORCH_IMPL_FUNC(_scaled_mm_cuda_v2_out)(
   bool allowed_device = scaled_mm_arch_allowed();
   TORCH_CHECK_NOT_IMPLEMENTED(allowed_device,
       "torch._scaled_mm is only supported on CUDA devices with compute capability >= 9.0 or 8.9, or ROCm MI300+");
+#if defined(USE_PPU)
+  // Intercept any rowwise recipe before the generic v2 dispatch. Only
+  // single-level RowWise on both inputs is supported; mixed, multi-level or
+  // swizzled rowwise recipes are rejected rather than silently falling back.
+  const auto has_rowwise = [](IntArrayRef recipe) {
+    return std::find(recipe.begin(), recipe.end(),
+        static_cast<int64_t>(ScalingType::RowWise)) != recipe.end();
+  };
+  if (has_rowwise(scale_recipe_a) || has_rowwise(scale_recipe_b)) {
+    TORCH_CHECK_VALUE(scale_recipe_a.size() == 1 && scale_recipe_b.size() == 1 &&
+        scale_recipe_a[0] == static_cast<int64_t>(ScalingType::RowWise) &&
+        scale_recipe_b[0] == static_cast<int64_t>(ScalingType::RowWise),
+        "Zhenwu PPU rowwise FP8 requires single-level RowWise scaling on both inputs");
+    TORCH_CHECK_VALUE(scale_a_list.size() == 1 && scale_b_list.size() == 1,
+        "Rowwise scaling requires one scale per input");
+    const auto no_swizzle = [](IntArrayRef swizzle) {
+      return swizzle.empty() || (swizzle.size() == 1 &&
+          swizzle[0] == static_cast<int64_t>(SwizzleType::NO_SWIZZLE));
+    };
+    TORCH_CHECK_VALUE(no_swizzle(swizzle_a) && no_swizzle(swizzle_b),
+        "Zhenwu PPU rowwise scales require NO_SWIZZLE");
+    TORCH_CHECK_VALUE(contraction_dim.empty() ||
+        (contraction_dim.size() == 2 &&
+         (contraction_dim[0] == 1 || contraction_dim[0] == -1) &&
+         (contraction_dim[1] == 0 || contraction_dim[1] == -2)),
+        "Zhenwu PPU rowwise GEMM requires contraction dimensions (1, 0)");
+    auto bias_opt = bias.has_value() ? std::optional<Tensor>{*bias} : std::nullopt;
+    TORCH_CHECK(!out_dtype || *out_dtype == out.scalar_type(), "out_dtype must match output matrix type");
+    _scaled_rowwise_ppu(mat_a, mat_b, *scale_a_list.begin(), *scale_b_list.begin(), bias_opt,
+        use_fast_accum, const_cast<Tensor&>(out));
+    return;
+  }
+#endif
 
   // Materialize the scale lists so the existing acceptance helpers (which
   // take ArrayRef<Tensor>) work unchanged.
