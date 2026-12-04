@@ -110,6 +110,12 @@ def _sdpa_kernel(backends: Iterable, set_priority: bool = False) -> None:
         torch._C._set_sdp_priority_order(user_priority)
 
 
+def _restore_sdpa_kernel(backends: Iterable, priority: list[int] | None) -> None:
+    _sdpa_kernel(backends, set_priority=False)
+    if priority is not None:
+        torch._C._set_sdp_priority_order(priority)
+
+
 @contextlib.contextmanager
 def sdpa_kernel(backends: list[SDPBackend] | SDPBackend, set_priority: bool = False):
     r"""
@@ -155,18 +161,21 @@ def sdpa_kernel(backends: list[SDPBackend] | SDPBackend, set_priority: bool = Fa
 
     backends = list(dict.fromkeys(backends))
 
-    previous_backends = _cur_sdpa_kernel_backends(with_priority=set_priority)
+    previous_backends = _cur_sdpa_kernel_backends()
+    previous_priority = (
+        list(torch._C._get_sdp_priority_order()) if set_priority else None
+    )
     try:
         _sdpa_kernel(backends, set_priority)
         yield {}
     finally:
-        _sdpa_kernel(previous_backends, set_priority)
+        _restore_sdpa_kernel(previous_backends, previous_priority)
 
 
 # variadic version of sdpa_kernel for dynamo to use while reconstructing
 @contextlib.contextmanager
-def _sdpa_kernel_variadic(*backends: SDPBackend):
-    with sdpa_kernel(list(backends)):
+def _sdpa_kernel_variadic(*backends: SDPBackend, set_priority: bool = False):
+    with sdpa_kernel(list(backends), set_priority=set_priority):
         yield
 
 
