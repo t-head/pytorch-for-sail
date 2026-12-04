@@ -624,10 +624,42 @@ class TestTransformers(NNTestCase):
                 # no garauntees on output corresponding to masked tokens, so they may vary between slow/fast path. set all to 0.
                 fastpath_output_expanded = fastpath_output_expanded.masked_fill(src_key_padding_mask.unsqueeze(-1), 0)
                 slowpath_output = slowpath_output.masked_fill(src_key_padding_mask.unsqueeze(-1), 0)
-                if torch.version.ppu:
-                    self.assertEqual(fastpath_output_expanded, slowpath_output, atol=1e-4, rtol=1e-6)
-                else:
+                try:
                     self.assertEqual(fastpath_output_expanded, slowpath_output)
+                except AssertionError:
+                    ppu = getattr(torch.version, "ppu", None)
+                    sail = getattr(torch.version, "sail", None)
+                    if ppu or sail:
+                        print(
+                            f"Zhenwu PPU/SAIL fastpath accuracy failure: ppu={ppu}, sail={sail}, "
+                            f"device={device}, shape={tuple(input.shape)}, dtype={input.dtype}, "
+                            f"nested_tensor={enable_nested_tensor}, autocast={use_autocast}, "
+                            f"torchscript={use_torchscript}, "
+                            f"matmul_allow_tf32={torch.backends.cuda.matmul.allow_tf32}. "
+                            "The original assertion tolerances and failure are preserved.",
+                            flush=True,
+                        )
+                        if (str(device).startswith("cuda") and tuple(input.shape) == (4, 1040, 256)
+                                and input.dtype == torch.float32 and not enable_nested_tensor
+                                and not use_autocast and not use_torchscript
+                                and not torch.backends.cuda.matmul.allow_tf32):
+                            print(
+                                "Prior isolation of this configuration on Zhenwu PPU identified the FP32 "
+                                "acblas batched PV GEMM as the main error source: long dot-product "
+                                "multiply/accumulate rounding propagates through the encoder layers. "
+                                "FP64 PV and chunked PV controls reduced the error. The exact SDK "
+                                "rounding mechanism remains unconfirmed; this message does not "
+                                "diagnose a new SDK version or prove TF32 is responsible.",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                "This configuration requires separate isolation of QK GEMM, "
+                                "softmax, PV GEMM, and the selected SDPA backend; the prior FP32 "
+                                "PV finding must not be assumed to explain every failure.",
+                                flush=True,
+                            )
+                    raise
 
     @tf32_on_and_off(0.001)
     @parametrize("with_no_grad", [True, False])
