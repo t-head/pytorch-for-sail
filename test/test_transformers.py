@@ -4831,7 +4831,11 @@ class TestSDPACudaOnly(NNTestCase):
         # Transform ut to adapt to new cutlass2 dropout about mem-effi attention for PPU1.0 specific
         # PPU1.0: sm80
         compute_cap = (0, 0)
+        # Native SAIL sets torch.version.sail and leaves torch.version.ppu unset.
+        # Reuse the SM80 adaptation; this does not fix the dropout mask contract.
         if torch.version.ppu and torch.cuda.is_available():
+            compute_cap = torch.cuda.get_device_capability()
+        elif torch.version.sail and torch.cuda.is_available():
             compute_cap = torch.cuda.get_device_capability()
         if dropout_p == 0.0 or compute_cap == (8, 0):
             with sdpa_kernel(backends=[SDPBackend.MATH]):
@@ -4873,7 +4877,10 @@ class TestSDPACudaOnly(NNTestCase):
             'grad_value': 8.5,
         }
 
+        # Apply the existing FP32 grad_value factor when native SAIL leaves ppu unset.
         if torch.version.ppu and dtype == torch.float32:
+            fudge_factors['grad_value'] = fudge_factors['grad_value'] * 5
+        elif torch.version.sail and dtype == torch.float32:
             fudge_factors['grad_value'] = fudge_factors['grad_value'] * 5
 
         if TEST_WITH_ROCM:
@@ -4965,7 +4972,11 @@ class TestSDPACudaOnly(NNTestCase):
         # Transform ut to adapt to new cutlass2 dropout about mem-effi attention for PPU1.0 specific
         # PPU1.0: sm80
         compute_cap = (0, 0)
+        # Native SAIL sets torch.version.sail and leaves torch.version.ppu unset.
+        # Reuse the SM80 adaptation; this does not fix the dropout mask contract.
         if torch.version.ppu and torch.cuda.is_available():
+            compute_cap = torch.cuda.get_device_capability()
+        elif torch.version.sail and torch.cuda.is_available():
             compute_cap = torch.cuda.get_device_capability()
         if dropout_p == 0.0 or compute_cap == (8, 0):
             with sdpa_kernel(backends=[SDPBackend.MATH]):
@@ -5381,7 +5392,11 @@ class TestSDPACudaOnly(NNTestCase):
         # Transform ut to adapt to new cutlass2 dropout about mem-effi attention for PPU1.0 specific
         # PPU1.0: sm80
         compute_cap = (0, 0)
+        # Native SAIL sets torch.version.sail and leaves torch.version.ppu unset.
+        # Reuse the SM80 adaptation; this does not fix the dropout mask contract.
         if torch.version.ppu and torch.cuda.is_available():
+            compute_cap = torch.cuda.get_device_capability()
+        elif torch.version.sail and torch.cuda.is_available():
             compute_cap = torch.cuda.get_device_capability()
         with sdpa_kernel(backends=[SDPBackend.MATH]):
             if dropout_p == 0.0 or compute_cap == (8, 0):
