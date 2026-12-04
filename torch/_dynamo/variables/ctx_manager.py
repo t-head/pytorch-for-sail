@@ -1543,13 +1543,14 @@ class SDPAKernelVariable(ContextWrappingVariable):
         return nodes
 
     def enter(self, tx: "InstructionTranslatorBase") -> VariableTracker:
-        self.prev_backends = torch.nn.attention._cur_sdpa_kernel_backends(
-            with_priority=self.set_priority
+        self.prev_backends = torch.nn.attention._cur_sdpa_kernel_backends()
+        self.prev_priority = (
+            list(torch._C._get_sdp_priority_order()) if self.set_priority else None
         )
         self.set_cleanup_hook(
             tx,
-            lambda: torch.nn.attention._sdpa_kernel(
-                self.prev_backends, set_priority=self.set_priority
+            lambda: torch.nn.attention._restore_sdpa_kernel(
+                self.prev_backends, self.prev_priority
             ),
         )
         torch.nn.attention._sdpa_kernel(
@@ -1571,11 +1572,19 @@ class SDPAKernelVariable(ContextWrappingVariable):
         arg = self._backends_to_nodes(tx, self.prev_backends)
         tx.output.create_node(
             "call_function",
-            torch.nn.attention._sdpa_kernel,
-            (arg, bool(self.set_priority)),
+            torch.nn.attention._restore_sdpa_kernel,
+            (arg, self.prev_priority),
             {},
         )
         return variables.ConstantVariable.create(None)
+
+    def reconstruct_type(self, codegen: "PyCodegen") -> None:
+        codegen.add_push_null(lambda: codegen.load_import_from("functools", "partial"))
+        super().reconstruct_type(codegen)
+        codegen.append_output(codegen.create_load_const(self.set_priority))
+        codegen.extend_output(
+            codegen.create_call_function_kw(2, ("set_priority",), False)
+        )
 
     def module_name(self) -> str:
         return "torch.nn.attention"
