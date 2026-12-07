@@ -35,7 +35,7 @@ on:
       max-jobs:
         description: "Build concurrency cap (MAX_JOBS)"
         type: string
-        default: "8"
+        default: "64"
       ccache-maxsize:
         description: "ccache size limit; see the header of zhenwu-refresh-cache.yml for the quota math"
         type: string
