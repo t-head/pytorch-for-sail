@@ -122,12 +122,73 @@ def apply_fa_patches_with_markers(
         apply_patch(namespace_patch, fa_root)
 
     flash_api = Path(fa_root, "csrc", "flash_attn", "flash_api.cpp")
+    flash_api_text = (
+        flash_api.read_text(encoding="utf-8", errors="replace")
+        if flash_api.is_file()
+        else ""
+    )
+    if "num_splits is not supported on PPU" in flash_api_text:
+        raise RuntimeError(
+            "Legacy flash-attention num_splits guard detected. "
+            "Run sailify from a fresh source export to remove the guard."
+        )
+    varlen_signature = re.search(r"mha_varlen_fwd\([\s\S]*?\)\s*\{", flash_api_text)
+    signature_applied = bool(
+        varlen_signature
+        and re.search(r"\bint\s+num_splits\s*\)\s*\{$", varlen_signature[0])
+    )
+    api_markers = (
+        "Zhenwu PPU varlen attention supports num_splits=0 or 1 only.",
+        "params.total_q = total_q;\n    params.num_splits = num_splits;",
+        "run_mha_fwd(params, stream, paged_KV || single_split);",
+    )
+    backward_signature = re.search(r"mha_varlen_bwd\([\s\S]*?\)\s*\{", flash_api_text)
+    forward_text = (
+        flash_api_text[varlen_signature.start() : backward_signature.start()]
+        if varlen_signature and backward_signature
+        else ""
+    )
+    backward_text = (
+        flash_api_text[backward_signature.start() :] if backward_signature else ""
+    )
+    window_normalization = r"window_size_(?:left|right)\s*>=\s*max_seqlen_k"
+    unbounded_right = "window_size_right = std::max(max_seqlen_q, max_seqlen_k);"
+    windows_applied = bool(
+        backward_signature
+        and forward_text
+        and backward_text
+        and "single_split" not in backward_signature[0]
+        and unbounded_right in forward_text
+        and unbounded_right in backward_text
+        and not re.search(window_normalization, forward_text)
+        and not re.search(window_normalization, backward_text)
+    )
+    kernel_file = Path(fa_root, "csrc", "flash_attn", "src", "flash_fwd_kernel.h")
+    kernel_text = (
+        kernel_file.read_text(encoding="utf-8", errors="replace")
+        if kernel_file.is_file()
+        else ""
+    )
+    lse_fixes = kernel_text.count(
+        "return get_lse_tile<ElementAccum, Params, kBlockM, Is_even_MN>"
+    )
     if (
-        flash_api.is_file()
-        and "num_splits is not supported on PPU"
-        in flash_api.read_text(encoding="utf-8", errors="replace")
+        signature_applied
+        and all(m in flash_api_text for m in api_markers)
+        and windows_applied
+        and lse_fixes == 2
     ):
-        print("flash-attention num_splits guard already applied, skipping.")
+        print("flash-attention single-split patch already applied, skipping.")
+    elif (
+        signature_applied
+        or windows_applied
+        or api_markers[0] in flash_api_text
+        or lse_fixes
+    ):
+        raise RuntimeError(
+            "Partial flash-attention single-split patch detected. "
+            "Run sailify from a fresh source export."
+        )
     else:
         apply_patch(num_splits_patch, fa_root)
 
