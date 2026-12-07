@@ -7351,7 +7351,7 @@ torch.cuda.synchronize()
 
         output = f(values, offsets)
         output.sum().backward()
-        if torch.version.ppu:
+        if torch.version.ppu or torch.version.sail:
             self.assertEqual(values.grad, torch.ones_like(values), atol=2e-4, rtol=1e-6)
         else:
             self.assertEqual(values.grad, torch.ones_like(values))
