@@ -1,16 +1,139 @@
 diff --git a/csrc/flash_attn/flash_api.cpp b/csrc/flash_attn/flash_api.cpp
 --- a/csrc/flash_attn/flash_api.cpp
 +++ b/csrc/flash_attn/flash_api.cpp
-@@ -595,7 +595,11 @@ mha_varlen_fwd(const at::Tensor &q_,  // total_q x num_heads x head_size, total_
+@@ -595,7 +595,12 @@ mha_varlen_fwd(const at::Tensor &q_,  // total_q x num_heads x head_size, total_
                 int window_size_right,
                 const float softcap,
                 const bool return_softmax,
 -               std::optional<at::Generator> gen_) {
 +               std::optional<at::Generator> gen_,
 +               int num_splits) {
-+    TORCH_CHECK(num_splits == 0,
-+        "num_splits is not supported on PPU platform. "
-+        "Please use num_splits=0 (default) for PPU builds.");
++    TORCH_CHECK(num_splits == 0 || num_splits == 1,
++        "Zhenwu PPU varlen attention supports num_splits=0 or 1 only.");
++    TORCH_CHECK(num_splits != 1 || p_dropout == 0.0f,
++        "num_splits=1 requires dropout_p=0 on Zhenwu PPU.");
  #else
  std::vector<at::Tensor>
  mha_varlen_fwd(at::Tensor &q,  // total_q x num_heads x head_size, total_q := \sum_{i=0}^{b} s_i
+@@ -623,8 +628,11 @@ mha_varlen_fwd(at::Tensor &q,
+ #ifdef USE_PYTORCH_SDPA
+     at::Tensor q = q_;
+     at::Tensor k = k_;
+     at::Tensor v = v_;
++#else
++    const int num_splits = 0;
+ #endif
++    const bool single_split = num_splits == 1;
+-
++
+     // Otherwise the kernel will be launched from cuda:0 device
+     at::cuda::CUDAGuard device_guard{q.device()};
+@@ -684,10 +692,10 @@ mha_varlen_fwd(at::Tensor &q,
+-    if (max_seqlen_q == 1 && !alibi_slopes_.has_value()) { is_causal = false; }  // causal=true is the same as causal=false in this case
++    if (!single_split && max_seqlen_q == 1 && !alibi_slopes_.has_value()) { is_causal = false; }  // causal=true is the same as causal=false in this case
+     if (is_causal) { window_size_right = 0; }
+-
++
+     void *cu_seqlens_q_d = cu_seqlens_q.data_ptr();
+-
++
+     // Faster to transpose q from (b, 1, (nheads_kv ngroups), d) to (b, ngroups, nheads_kv, d) in this case
+     // H/t Daniel Haziza
+-    const int seqlenq_ngroups_swapped = max_seqlen_q == 1 && num_heads > num_heads_k && window_size_left < 0 && window_size_right < 0 && p_dropout == 0.f && head_size % 8 == 0 && !alibi_slopes_.has_value();
++    const int seqlenq_ngroups_swapped = !single_split && max_seqlen_q == 1 && num_heads > num_heads_k && window_size_left < 0 && window_size_right < 0 && p_dropout == 0.f && head_size % 8 == 0 && !alibi_slopes_.has_value();
+     const int ngroups = num_heads / num_heads_k;
+     if (seqlenq_ngroups_swapped) {
+@@ -707,5 +715,6 @@ mha_varlen_fwd(at::Tensor &q,
+-    if (window_size_left >= max_seqlen_k) { window_size_left = -1; }
+-    if (window_size_right >= max_seqlen_k) { window_size_right = -1; }
++    if (window_size_left >= 0 && window_size_right < 0) {
++        window_size_right = std::max(max_seqlen_q, max_seqlen_k);
++    }
+-
++
+     CHECK_SHAPE(q, total_q, num_heads, head_size);
+     if (!paged_KV) {
+@@ -788,3 +801,4 @@ mha_varlen_fwd(at::Tensor &q,
+     params.total_q = total_q;
++    params.num_splits = num_splits;
+-
++
+     if (paged_KV) {
+@@ -799,7 +813,7 @@ mha_varlen_fwd(at::Tensor &q,
+-    if (seqlenq_ngroups_swapped) {
++    if (seqlenq_ngroups_swapped || single_split) {
+         // Only apply split-k for decoding
+         std::tie(softmax_lse_accum, out_accum) =
+             set_params_splitkv(params, batch_size, num_heads, head_size,
+                                max_seqlen_k, max_seqlen_q, head_size_rounded,
+-                               p_dropout, /*num_splits*/ 0, get_num_sm(get_current_device()), opts);
++                               p_dropout, num_splits, get_num_sm(get_current_device()), opts);
+     }
+@@ -860,4 +874,4 @@ mha_varlen_fwd(at::Tensor &q,
+-    if (max_seqlen_k > 0) {
++    if (max_seqlen_k > 0 && max_seqlen_q > 0) {
+         auto stream = at::cuda::getCurrentCUDAStream().stream();
+-        run_mha_fwd(params, stream, paged_KV);
++        run_mha_fwd(params, stream, paged_KV || single_split);
+     } else {
+@@ -1283,9 +1293,10 @@ mha_varlen_bwd(const at::Tensor &dout,
+     const int seqlen_q_rounded = round_multiple(max_seqlen_q, 128);
+     const int seqlen_k_rounded = round_multiple(max_seqlen_k, 128);
+-
++
+-    if (window_size_left >= max_seqlen_k) { window_size_left = -1; }
+-    if (window_size_right >= max_seqlen_k) { window_size_right = -1; }
++    if (window_size_left >= 0 && window_size_right < 0) {
++        window_size_right = std::max(max_seqlen_q, max_seqlen_k);
++    }
+-
++
+     CHECK_SHAPE(q, total_q, num_heads, head_size);
+     CHECK_SHAPE(k, total_k, num_heads_k, head_size);
+     CHECK_SHAPE(v, total_k, num_heads_k, head_size);
+
+diff --git a/csrc/flash_attn/src/flash_fwd_kernel.h b/csrc/flash_attn/src/flash_fwd_kernel.h
+--- a/csrc/flash_attn/src/flash_fwd_kernel.h
++++ b/csrc/flash_attn/src/flash_fwd_kernel.h
+@@ -628,9 +628,15 @@ inline __device__ void compute_attn_1rowblock_splitkv(
+         const index_t row_offset_lseaccum = ((n_split_idx * params.b + bidb) * params.h + bidh) * params.seqlen_q + m_block * kBlockM;
+         Tensor gOaccum = make_tensor(make_gmem_ptr(reinterpret_cast<ElementO *>(Split ? params.oaccum_ptr : params.o_ptr) + (Split ? row_offset_oaccum : row_offset_o)),
+                                       Shape<Int<kBlockM>, Int<kHeadDim>>{},
+                                      make_stride(Split ? kHeadDim : params.o_row_stride, _1{}));
+-        Tensor gLSEaccum = make_tensor(make_gmem_ptr(reinterpret_cast<ElementAccum *>(Split ? params.softmax_lseaccum_ptr : params.softmax_lse_ptr) + row_offset_lseaccum),
+-                                      Shape<Int<kBlockM>>{}, Stride<_1>{});
++        auto gLSEaccum = [&] {
++            if constexpr (Split) {
++                return make_tensor(make_gmem_ptr(reinterpret_cast<ElementAccum *>(params.softmax_lseaccum_ptr) + row_offset_lseaccum),
++                                   Shape<Int<kBlockM>>{}, Stride<_1>{});
++            } else {
++                return get_lse_tile<ElementAccum, Params, kBlockM, Is_even_MN>(params, bidb, bidh, m_block, binfo);
++            }
++        }();
+-
++
+         GmemTiledCopyO gmem_tiled_copy_Oaccum;
+         auto gmem_thr_copy_Oaccum = gmem_tiled_copy_Oaccum.get_thread_slice(tidx);
+@@ -1168,12 +1174,18 @@ inline __device__ void compute_attn_1rowblock_splitkv(
+     const index_t row_offset_lseaccum = (Split || !params.unpadded_lse ?
+             ((n_split_idx * params.b + bidb) * params.h + bidh) * params.seqlen_q : bidh * params.total_q + binfo.q_offset(params.seqlen_q, 1, bidb)
+         ) + m_block * kBlockM;
+-
++
+     Tensor gOaccum = make_tensor(make_gmem_ptr(reinterpret_cast<ElementO *>(Split ? params.oaccum_ptr : params.o_ptr) + (Split ? row_offset_oaccum : row_offset_o)),
+                                  Shape<Int<kBlockM>, Int<kHeadDim>>{},
+                                  make_stride(Split ? kHeadDim : params.o_row_stride, _1{}));
+-    Tensor gLSEaccum = make_tensor(make_gmem_ptr(reinterpret_cast<ElementAccum *>(Split ? params.softmax_lseaccum_ptr : params.softmax_lse_ptr) + row_offset_lseaccum),
+-                                   Shape<Int<kBlockM>>{}, Stride<_1>{});
++    auto gLSEaccum = [&] {
++        if constexpr (Split) {
++            return make_tensor(make_gmem_ptr(reinterpret_cast<ElementAccum *>(params.softmax_lseaccum_ptr) + row_offset_lseaccum),
++                               Shape<Int<kBlockM>>{}, Stride<_1>{});
++        } else {
++            return get_lse_tile<ElementAccum, Params, kBlockM, Is_even_MN>(params, bidb, bidh, m_block, binfo);
++        }
++    }();
+     // if (tidx == 0) { printf("row_offset_o = %d, bidh = %d, gOaccum = %p\n", row_offset_o, bidh, gOaccum.data()); }
+-
++
+     GmemTiledCopyO gmem_tiled_copy_Oaccum;

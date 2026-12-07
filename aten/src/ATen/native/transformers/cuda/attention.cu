@@ -550,6 +550,12 @@ _flash_attention_forward_impl(
   Tensor output, q_padded, k_padded, v_padded, logsumexp, output_shape,
       philox_seed, philox_offset, debug_attn_mask;
   if (cumulative_sequence_length_q.has_value()) {
+#ifdef USE_PPU
+    const auto splits = num_splits.value_or(0);
+    TORCH_CHECK(
+        splits == 0 || splits == 1,
+        "Zhenwu PPU varlen attention supports num_splits=0 or 1 only.");
+#endif
     std::tie(
         output,
         q_padded,
