@@ -839,6 +839,401 @@ class TestVarlenAttention(NNTestCase):
             _should_use_cudnn=_should_use_cudnn,
         )
 
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    @parametrize("num_splits", [None, 0, 1])
+    def test_ppu_single_split_exact(self, device, dtype, num_splits):
+        torch.manual_seed(42)
+        q = torch.randn(64, 4, 64, device=device, dtype=dtype)
+        cu = torch.tensor([0, 32, 64], device=device, dtype=torch.int32)
+        output = varlen_attn(q, q, q, cu, cu, 32, 32, num_splits=num_splits)
+        self.assertEqual(output.shape, q.shape)
+        self.assertTrue(torch.isfinite(output).all().item())
+
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    @parametrize("head_dim", [32, 64, 96, 128, 160, 192, 224, 256])
+    @parametrize("window_size", [(-1, -1), (-1, 0), (17, 0), (127, 127)])
+    def test_ppu_single_split_packed(self, device, dtype, head_dim, window_size):
+        torch.manual_seed(42)
+        q_lengths, k_lengths = [1, 5, 67], [31, 3, 129]
+        q_seqs = [
+            torch.randn(n, 4, head_dim, device=device, dtype=dtype) for n in q_lengths
+        ]
+        k_seqs = [
+            torch.randn(n, 2, head_dim, device=device, dtype=dtype) for n in k_lengths
+        ]
+        v_seqs = [torch.randn_like(k) for k in k_seqs]
+        q, cu_q, max_q = pack_sequences(q_seqs, device)
+        k, cu_k, max_k = pack_sequences(k_seqs, device)
+        v = torch.cat(v_seqs)
+        with _use_cudnn_varlen(False, device), torch.no_grad():
+            output, lse = varlen_attn(
+                q,
+                k,
+                v,
+                cu_q,
+                cu_k,
+                max_q,
+                max_k,
+                enable_gqa=True,
+                window_size=window_size,
+                num_splits=1,
+                return_aux=AuxRequest(lse=True),
+            )
+            out_buf = torch.empty_like(q)
+            varlen_attn_out(
+                out_buf,
+                q,
+                k,
+                v,
+                cu_q,
+                cu_k,
+                max_q,
+                max_k,
+                enable_gqa=True,
+                window_size=window_size,
+                num_splits=1,
+            )
+            self.assertEqual(output, out_buf, atol=0, rtol=0)
+            offset = 0
+            for qi, ki, vi in zip(q_seqs, k_seqs, v_seqs):
+                solo_q = torch.tensor([0, len(qi)], device=device, dtype=torch.int32)
+                solo_k = torch.tensor([0, len(ki)], device=device, dtype=torch.int32)
+                solo_out, solo_lse = varlen_attn(
+                    qi,
+                    ki,
+                    vi,
+                    solo_q,
+                    solo_k,
+                    len(qi),
+                    len(ki),
+                    enable_gqa=True,
+                    window_size=window_size,
+                    num_splits=1,
+                    return_aux=AuxRequest(lse=True),
+                )
+                self.assertEqual(
+                    output[offset : offset + len(qi)], solo_out, atol=0, rtol=0
+                )
+                self.assertEqual(
+                    lse[:, offset : offset + len(qi)], solo_lse, atol=0, rtol=0
+                )
+                scores = torch.einsum(
+                    "qhd,khd->hqk", qi.float(), ki.float().repeat_interleave(2, dim=1)
+                ) / math.sqrt(head_dim)
+                q_pos = torch.arange(len(qi), device=device)[:, None]
+                k_pos = torch.arange(len(ki), device=device)[None, :]
+                center = q_pos + len(ki) - len(qi)
+                mask = torch.ones_like(q_pos + k_pos, dtype=torch.bool)
+                if window_size[0] >= 0:
+                    mask &= k_pos >= center - window_size[0]
+                if window_size[1] >= 0:
+                    mask &= k_pos <= center + window_size[1]
+                scores.masked_fill_(~mask, float("-inf"))
+                expected_lse = scores.logsumexp(-1)
+                expected_lse = torch.where(mask.any(-1), expected_lse, float("inf"))
+                probabilities = scores.softmax(-1).nan_to_num()
+                reference = torch.einsum(
+                    "hqk,khd->qhd",
+                    probabilities,
+                    vi.float().repeat_interleave(2, dim=1),
+                )
+                tolerance = 0.025 if dtype == torch.bfloat16 else 0.004
+                self.assertEqual(
+                    solo_out.float(), reference, atol=tolerance, rtol=tolerance
+                )
+                self.assertEqual(solo_lse, expected_lse, atol=0.01, rtol=0.01)
+                offset += len(qi)
+
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    def test_ppu_single_split_empty_and_validation(self, device, dtype):
+        q = torch.randn(8, 2, 64, device=device, dtype=dtype)
+        k = torch.randn(3, 2, 64, device=device, dtype=dtype)
+        v = torch.randn_like(k)
+        cu_q = torch.tensor([0, 2, 8], device=device, dtype=torch.int32)
+        cu_k = torch.tensor([0, 0, 3], device=device, dtype=torch.int32)
+        with _use_cudnn_varlen(False, device), torch.no_grad():
+            output, lse = varlen_attn(
+                q,
+                k,
+                v,
+                cu_q,
+                cu_k,
+                6,
+                3,
+                num_splits=1,
+                window_size=(-1, 0),
+                return_aux=AuxRequest(lse=True),
+            )
+            self.assertEqual(output[:5], torch.zeros_like(output[:5]), atol=0, rtol=0)
+            self.assertTrue(torch.isposinf(lse[:, :5]).all().item())
+            self.assertTrue(torch.isfinite(output).all().item())
+            empty_q = q[:0]
+            empty_cu = torch.tensor([0, 0], device=device, dtype=torch.int32)
+            nonempty_cu = torch.tensor([0, 3], device=device, dtype=torch.int32)
+            empty_out = varlen_attn(
+                empty_q,
+                k,
+                v,
+                empty_cu,
+                nonempty_cu,
+                0,
+                3,
+                num_splits=1,
+            )
+            self.assertEqual(empty_out.shape, empty_q.shape)
+            no_k_out = varlen_attn(
+                q,
+                k[:0],
+                v[:0],
+                torch.tensor([0, 8], device=device, dtype=torch.int32),
+                empty_cu,
+                8,
+                0,
+                num_splits=1,
+            )
+            self.assertEqual(no_k_out, torch.zeros_like(q), atol=0, rtol=0)
+            for splits in (-1, 2, 129):
+                with self.assertRaisesRegex(RuntimeError, "num_splits=0 or 1 only"):
+                    varlen_attn(q, k, v, cu_q, cu_k, 6, 3, num_splits=splits)
+            with self.assertRaisesRegex(RuntimeError, "requires dropout_p=0"):
+                torch.ops.aten._flash_attention_forward(
+                    q, k, v, cu_q, cu_k, 6, 3, 0.1, False, False, num_splits=1
+                )
+
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    @parametrize(
+        "window_size",
+        [
+            (-1, 3),
+            (1, 3),
+            (3, 3),
+            (-1, 0),
+            (0, 17),
+            (127, 127),
+            (-1, -1),
+            (17, -1),
+            (1, -1),
+            (0, -1),
+        ],
+    )
+    @parametrize("num_splits", [None, 0, 1])
+    @parametrize("zero_logits", [False, True])
+    def test_ppu_single_split_window_backward(
+        self, device, dtype, window_size, num_splits, zero_logits
+    ):
+        torch.manual_seed(42)
+        q = torch.randn(12, 4, 64, device=device, dtype=dtype)
+        k = torch.randn(5, 2, 64, device=device, dtype=dtype)
+        v = torch.randn_like(k)
+        if zero_logits:
+            q.zero_()
+            k.zero_()
+        inputs = tuple(t.requires_grad_() for t in (q, k, v))
+        refs = tuple(t.detach().cpu().double().requires_grad_() for t in inputs)
+        cu_q = torch.tensor([0, 5, 12], device=device, dtype=torch.int32)
+        cu_k = torch.tensor([0, 3, 5], device=device, dtype=torch.int32)
+        with _use_cudnn_varlen(False, device):
+            output = varlen_attn(
+                *inputs,
+                cu_q,
+                cu_k,
+                7,
+                3,
+                enable_gqa=True,
+                window_size=window_size,
+                num_splits=num_splits,
+            )
+        expected = []
+        for qs, qe, ks, ke in ((0, 5, 0, 3), (5, 12, 3, 5)):
+            qr, kr, vr = refs[0][qs:qe], refs[1][ks:ke], refs[2][ks:ke]
+            kr = kr.repeat_interleave(2, dim=1)
+            vr = vr.repeat_interleave(2, dim=1)
+            scores = torch.einsum("qhd,khd->hqk", qr, kr) / math.sqrt(64)
+            center = torch.arange(qe - qs)[:, None] + (ke - ks) - (qe - qs)
+            positions = torch.arange(ke - ks)[None, :]
+            mask = torch.ones(qe - qs, ke - ks, dtype=torch.bool)
+            if window_size[0] >= 0:
+                mask &= positions >= center - window_size[0]
+            if window_size[1] >= 0:
+                mask &= positions <= center + window_size[1]
+            scores = scores.masked_fill(~mask, -float("inf"))
+            scores = torch.where(mask.any(-1)[None, :, None], scores, 0.0)
+            probs = scores.softmax(-1).masked_fill(~mask, 0.0)
+            expected.append(torch.einsum("hqk,khd->qhd", probs, vr))
+        expected = torch.cat(expected)
+        grad = torch.randn_like(output)
+        if zero_logits:
+            grad.zero_()
+            grad[0].fill_(1)
+        actual_grads = torch.autograd.grad(output, inputs, grad)
+        expected_grads = torch.autograd.grad(expected, refs, grad.cpu().double())
+        tolerance = 0.04 if dtype == torch.bfloat16 else 0.006
+        self.assertEqual(
+            output.cpu().double(), expected, atol=tolerance, rtol=tolerance
+        )
+        for actual, reference in zip(actual_grads, expected_grads):
+            self.assertTrue(torch.isfinite(actual).all().item())
+            self.assertEqual(
+                actual.cpu().double(), reference, atol=tolerance, rtol=tolerance
+            )
+        if zero_logits and window_size[1] in (0, 3):
+            self.assertEqual(actual_grads[2][2], torch.zeros_like(v[2]), atol=0, rtol=0)
+
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    @parametrize(
+        "splits", [-1, 2, 129, 2**32, 2**32 + 1, -(2**32) + 1, 2**63 - 1, -(2**63)]
+    )
+    @parametrize("entry", ["public", "out", "aten", "aten_out"])
+    def test_ppu_single_split_int64_validation(self, device, dtype, splits, entry):
+        q = torch.randn(5, 2, 64, device=device, dtype=dtype)
+        k = torch.randn(3, 2, 64, device=device, dtype=dtype)
+        v = torch.randn_like(k)
+        cu_q = torch.tensor([0, 5], device=device, dtype=torch.int32)
+        cu_k = torch.tensor([0, 3], device=device, dtype=torch.int32)
+        args = (q, k, v, cu_q, cu_k, 5, 3)
+        with _use_cudnn_varlen(False, device), torch.no_grad():
+            with self.assertRaisesRegex(RuntimeError, "num_splits=0 or 1 only"):
+                if entry == "public":
+                    varlen_attn(*args, num_splits=splits)
+                elif entry == "out":
+                    varlen_attn_out(torch.empty_like(q), *args, num_splits=splits)
+                elif entry == "aten":
+                    torch.ops.aten._flash_attention_forward(
+                        *args, 0.0, False, False, num_splits=splits
+                    )
+                else:
+                    torch.ops.aten._flash_attention_forward_no_dropout_inplace(
+                        torch.empty_like(q), *args, 0.0, False, False, num_splits=splits
+                    )
+
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    def test_ppu_single_split_backward(self, device, dtype):
+        torch.manual_seed(42)
+        q = torch.randn(12, 4, 64, device=device, dtype=dtype, requires_grad=True)
+        k = torch.randn(16, 2, 64, device=device, dtype=dtype, requires_grad=True)
+        v = torch.randn_like(k, requires_grad=True)
+        cu_q = torch.tensor([0, 5, 12], device=device, dtype=torch.int32)
+        cu_k = torch.tensor([0, 7, 16], device=device, dtype=torch.int32)
+        with _use_cudnn_varlen(False, device):
+            single = varlen_attn(
+                q, k, v, cu_q, cu_k, 7, 9, enable_gqa=True, num_splits=1
+            )
+            default = varlen_attn(
+                q, k, v, cu_q, cu_k, 7, 9, enable_gqa=True, num_splits=0
+            )
+            grad = torch.randn_like(single)
+            single_grads = torch.autograd.grad(
+                single, (q, k, v), grad, retain_graph=True
+            )
+            default_grads = torch.autograd.grad(default, (q, k, v), grad)
+            tolerance = 0.04 if dtype == torch.bfloat16 else 0.006
+            self.assertEqual(single, default, atol=tolerance, rtol=tolerance)
+            for single_grad, default_grad in zip(single_grads, default_grads):
+                self.assertTrue(torch.isfinite(single_grad).all().item())
+                self.assertEqual(
+                    single_grad, default_grad, atol=tolerance, rtol=tolerance
+                )
+
+    @unittest.skipIf(
+        not (torch.version.sail or torch.version.ppu),
+        "Zhenwu PPU single-split regression",
+    )
+    @parametrize("dtype", [torch.bfloat16, torch.float16])
+    @parametrize("window_size", [(-1, -1), (-1, 0)])
+    @parametrize(
+        "k_lengths",
+        [
+            [32, 64, 96, 48],
+            [1, 1, 1, 1],
+            [128, 128, 128, 128],
+            [1, 128, 1, 128],
+            [127, 63, 33, 17],
+        ],
+    )
+    def test_ppu_single_split_paged(self, device, dtype, window_size, k_lengths):
+        torch.manual_seed(42)
+        q = torch.randn(4, 8, 64, device=device, dtype=dtype)
+        k_pages = torch.randn(4, 256, 8, 64, device=device, dtype=dtype)
+        v_pages = torch.randn_like(k_pages)
+        block_table = torch.randperm(4, device=device, dtype=torch.int32).view(4, 1)
+        k_logical = gather_paged_cache(k_pages, block_table)
+        v_logical = gather_paged_cache(v_pages, block_table)
+        k, cu_k, max_k = pack_sequences(
+            [k_logical[i, :n] for i, n in enumerate(k_lengths)], device
+        )
+        v = torch.cat([v_logical[i, :n] for i, n in enumerate(k_lengths)])
+        cu_q = torch.arange(5, device=device, dtype=torch.int32)
+        seqused_k = torch.tensor(k_lengths, device=device, dtype=torch.int32)
+        with _use_cudnn_varlen(False, device), torch.no_grad():
+            reference, ref_lse = varlen_attn(
+                q,
+                k,
+                v,
+                cu_q,
+                cu_k,
+                1,
+                max_k,
+                window_size=window_size,
+                num_splits=1,
+                return_aux=AuxRequest(lse=True),
+            )
+            output, lse = varlen_attn(
+                q,
+                k_pages,
+                v_pages,
+                cu_q,
+                cu_q * 256,
+                1,
+                256,
+                seqused_k=seqused_k,
+                block_table=block_table,
+                window_size=window_size,
+                num_splits=1,
+                return_aux=AuxRequest(lse=True),
+            )
+            out_buf = torch.empty_like(q)
+            varlen_attn_out(
+                out_buf,
+                q,
+                k_pages,
+                v_pages,
+                cu_q,
+                cu_q * 256,
+                1,
+                256,
+                seqused_k=seqused_k,
+                block_table=block_table,
+                window_size=window_size,
+                num_splits=1,
+            )
+            self.assertEqual(output, reference, atol=0, rtol=0)
+            self.assertEqual(lse, ref_lse, atol=0, rtol=0)
+            self.assertEqual(output, out_buf, atol=0, rtol=0)
+
     @skipIfRocm(msg="https://github.com/pytorch/pytorch/issues/179968")
     @unittest.skipIf(
         not PLATFORM_SUPPORTS_FLASH_ATTENTION, "Flash Attention not supported"
