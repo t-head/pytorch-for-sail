@@ -19,7 +19,7 @@ import os
 # path onto CUDA (non-Tensor-Core) cores so both sides stay consistent. This must
 # be set before any device query or test execution so the backend observes the
 # override on first use.
-if torch.version.ppu:
+if torch.version.ppu or torch.version.sail:
     os.environ["PPU_FP32_TENSOR_OVERRIDE"] = "0"
 from torch.testing import FileCheck, make_tensor
 from torch.testing._internal.common_cuda import (

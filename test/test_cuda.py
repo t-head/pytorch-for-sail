@@ -5074,7 +5074,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
         torch.cuda.empty_cache()
 
         size = 1000
-        if torch.version.ppu:
+        if torch.version.ppu or torch.version.sail:
             kSmallBuffer = 8388608
         else:
             kSmallBuffer = 2097152
@@ -5339,12 +5339,16 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
     )
     def test_graph_memory_stats_and_use_result_after_destroy_graph(self):
         kSmallSize = 1048576
-        if torch.version.ppu:
+        # Three working tensors at the 1 MiB and 10 MiB boundaries fit in one
+        # segment with the SAIL/Zhenwu PPU pool sizes, but need two on CUDA.
+        if torch.version.ppu or torch.version.sail:
             kSmallBuffer = 8388608
             kLargeBuffer = 33554432
+            packed_segments = 1
         else:
             kSmallBuffer = 2097152
             kLargeBuffer = 20971520
+            packed_segments = 2
         kMinLargeAlloc = 10485760
         kRoundLarge = 2097152
 
@@ -5353,12 +5357,18 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
         # this was annoying to write but stresses the expectations pretty rigorously
         cases = (
             (512 // elem, 1, 1 * kSmallBuffer, kSmallBuffer, "small_pool"),
-            (kSmallSize // elem, 2, 2 * kSmallBuffer, kSmallBuffer, "small_pool"),
+            (
+                kSmallSize // elem,
+                packed_segments,
+                packed_segments * kSmallBuffer,
+                kSmallBuffer,
+                "small_pool",
+            ),
             ((kSmallSize + 512) // elem, 1, kLargeBuffer, kLargeBuffer, "large_pool"),
             (
                 (kMinLargeAlloc - 512) // elem,
-                2,
-                2 * kLargeBuffer,
+                packed_segments,
+                packed_segments * kLargeBuffer,
                 kLargeBuffer,
                 "large_pool",
             ),
@@ -5438,7 +5448,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
                         and "reserved" in stat
                         and (numel == cases[3][0] or numel == cases[4][0])
                     ):
-                        expected = 2 * kLargeBuffer
+                        expected = packed_segments * kLargeBuffer
 
                     self.assertEqual(
                         current,
@@ -5479,7 +5489,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
                     and "reserved" in stat
                     and numel == cases[3][0]
                 ):
-                    expected = 2 * kLargeBuffer
+                    expected = packed_segments * kLargeBuffer
                 if (
                     self.expandable_segments
                     and "reserved" in stat
@@ -7879,7 +7889,7 @@ class TestCudaAllocator(TestCase):
                 "expandable_segments:True,max_split_size_mb:40"
             )
             b = alloc(40)
-            if hasattr(torch.version, "ppu"):
+            if torch.version.ppu or torch.version.sail:
                 # SAIL maps expandable large segments in 32 MB pages, so a 40 MB
                 # allocation reserves a 64 MB segment. Allow one more 40 MB
                 # allocation based on the actual reserved size.
@@ -8483,7 +8493,7 @@ print(f"{torch.cuda.device_count()}")
 
 MIN_BLOCK_SIZE = 512
 SMALL_SIZE = 1048576
-if torch.version.ppu:
+if torch.version.ppu or torch.version.sail:
     SMALL_BUFFER = 8388608
     LARGE_BUFFER = 33554432
 else:
@@ -9535,16 +9545,16 @@ for args in ((a, b), (a, b, False)):
             # (1 MB) that got packed into the existing 2 MB buffer
             self.assertEqual(len(pool.snapshot()), 1)
 
-            if hasattr(torch.version, "ppu"):
+            if torch.version.ppu or torch.version.sail:
                 # SAIL uses an 8 MB minimum segment. Allocate enough additional
                 # 1 MB tensors to exceed the first segment's capacity.
                 segment_size = pool.snapshot()[0]["total_size"]
-                allocation_size = nelem_1mb * torch.empty(
-                    (), dtype=torch.float32
-                ).element_size()
-                additional_allocations = (
-                    (segment_size - 2 * allocation_size) // allocation_size + 1
+                allocation_size = (
+                    nelem_1mb * torch.empty((), dtype=torch.float32).element_size()
                 )
+                additional_allocations = (
+                    segment_size - 2 * allocation_size
+                ) // allocation_size + 1
                 pool_outputs = [
                     torch.randn(nelem_1mb, device="cuda")
                     for _ in range(additional_allocations)

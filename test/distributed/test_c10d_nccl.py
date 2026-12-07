@@ -25,6 +25,7 @@ import torch.distributed as c10d
 import torch.distributed._functional_collectives as _functional_collectives
 from torch.distributed.distributed_c10d import SHRINK_ABORT as NCCL_SHRINK_ABORT
 
+
 # SAIL/PCCL: disable the ext-kernel small-message fast path (one-shot peer-ICN, on
 # by default) for this whole module. Two groups of tests here need it:
 #   * test_abort_pg: the one-shot path cannot abort/cancel an in-flight collective,
@@ -37,8 +38,8 @@ from torch.distributed.distributed_c10d import SHRINK_ABORT as NCCL_SHRINK_ABORT
 #     expected exit code.
 # libpccl reads this at communicator init; set it at module top (before setUp's
 # _spawn_processes and before any backend query) so the spawned rank subprocesses
-# inherit it. Guarded by torch.version.ppu since it only applies to the PCCL backend.
-if torch.version.ppu:
+# inherit it. Restrict this to SAIL and Zhenwu PPU builds using the PCCL backend.
+if torch.version.ppu or torch.version.sail:
     os.environ["PCCL_ENABLE_EXT_KERNEL"] = "0"
 
 
