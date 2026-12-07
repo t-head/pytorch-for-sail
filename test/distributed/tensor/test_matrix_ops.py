@@ -3,11 +3,12 @@
 
 import itertools
 import math
+import os
 import unittest
 from typing import cast
 
 import torch
-import os
+
 
 # SAIL uses native FP32 Tensor Cores by default. test_dtensor_mm compares the
 # DTensor result (full_tensor()) against a CPU FP32 reference with a tight
@@ -15,7 +16,7 @@ import os
 # Route the FP32 path onto CUDA (non-Tensor-Core) cores. This is set at module
 # top level (not in setUp) so the spawned rank subprocesses re-import this module
 # and inherit the override before any device query or GEMM execution.
-if torch.version.ppu:
+if torch.version.ppu or torch.version.sail:
     os.environ["PPU_FP32_TENSOR_OVERRIDE"] = "0"
 
 import torch.nn.functional as F
