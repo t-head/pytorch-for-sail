@@ -1,11 +1,19 @@
 # Owner(s): ["module: cuda"]
 
+import unittest
 import warnings
 from unittest.mock import patch
 
 import torch
 import torch.cuda
 from torch.testing._internal.common_utils import run_tests, TestCase
+
+
+# SAIL bypasses NVIDIA capability checks in _check_capability, so it emits no warnings.
+_skip_sail_capability_warning = unittest.skipIf(
+    getattr(torch.version, "sail", None) is not None,
+    "NVIDIA CUDA capability warnings are not emitted in SAIL mode",
+)
 
 
 @patch("torch.version.cuda", "12.6")
@@ -91,6 +99,7 @@ class TestCheckCapability(TestCase):
             warnings.simplefilter("error")
             torch.cuda._check_capability()
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_80"])
     @patch("torch.cuda.get_device_capability", return_value=(7, 5))
     def test_incompatible_device_warns(self, *args):
@@ -99,6 +108,7 @@ class TestCheckCapability(TestCase):
         ):
             torch.cuda._check_capability()
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_80"])
     @patch("torch.cuda.get_device_capability", return_value=(8, 7))
     def test_incompatible_device_warns_igpu(self, *args):
@@ -107,6 +117,7 @@ class TestCheckCapability(TestCase):
         ):
             torch.cuda._check_capability()
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_80", "sm_90"])
     def test_multiple_devices_mixed_compatibility(self, *args):
         caps = [(8, 0), (7, 5), (8, 6)]
@@ -120,6 +131,7 @@ class TestCheckCapability(TestCase):
             self.assertEqual(len(w), 1)
             self.assertIn("GPU1", str(w[0].message))
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_80", "sm_90"])
     @patch("torch.cuda.get_device_capability", return_value=(7, 5))
     def test_warning_message_contains_device_info(self, *args):
@@ -134,6 +146,7 @@ class TestCheckCapability(TestCase):
             self.assertIn("8.0 which supports", msg)
             self.assertIn("9.0 which supports", msg)
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_60"])
     @patch("torch.cuda.get_device_capability", return_value=(7, 0))
     @patch("torch.cuda._host_arch_key", return_value="x86_64")
@@ -155,6 +168,7 @@ class TestCheckCapability(TestCase):
             self.assertIn("12.8", msg)
             self.assertNotIn("13.2", msg)
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_80"])
     @patch("torch.cuda.get_device_capability", return_value=(5, 3))
     def test_warning_no_compatible_pytorch_release(self, *args):
@@ -177,6 +191,7 @@ class TestCheckCapability(TestCase):
             warnings.simplefilter("error")
             torch.cuda._check_capability()
 
+    @_skip_sail_capability_warning
     @patch("torch.cuda.get_arch_list", return_value=["sm_87"])
     @patch("torch.cuda.get_device_capability", return_value=(8, 9))
     def test_jetson_doesnt_run_on_sbsa_post_cuda132(self, *args):
