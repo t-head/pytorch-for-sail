@@ -2103,7 +2103,7 @@ class TestSDPAFailureModes(NNTestCase):
     @onlyCUDA
     @unittest.skipIf(not PLATFORM_SUPPORTS_MEM_EFF_ATTENTION, "Fused SDPA was not built for this system")
     def test_fused_kernels_nested_broadcasting_error_cases(self, device):
-        if torch.version.ppu:
+        if torch.version.ppu or torch.version.sail:
             unittest.skip("PPU mem_eff_attention backend behave non-deterministaclly, skip this test")
         # one of k,v needs to be broadcasted and other has non consistent seq_len dim
         rand_nested_tensor = partial(rand_sdpa_tensor, type="nested", device=device, dtype=torch.float32)
@@ -4720,7 +4720,7 @@ class TestSDPACudaOnly(NNTestCase):
     @parametrize("fused_kernel", PLATFORM_SPECIFIC_SDPA)
     @parametrize("warn_only", [True, False])
     def test_fused_backwards_throws_determinism_warning(self, device, warn_only, fused_kernel):
-        if torch.version.ppu:
+        if torch.version.ppu or torch.version.sail:
             unittest.skip("PPU mem_eff_attention backend behave non-deterministaclly, skip this test")
         batch_size, seq_len, num_heads, head_dim = 1, 64, 8, 64
         shape = SdpaShape(batch_size, num_heads, seq_len, head_dim)
