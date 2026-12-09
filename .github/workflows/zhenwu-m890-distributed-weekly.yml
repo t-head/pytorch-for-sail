@@ -16,7 +16,6 @@ permissions:
 env:
   IMAGE: download.t-head.cn/docker_release/ppu:sdk2.2.1-hggcrt3-ubuntu24.04-py312-20261123
   NAMESPACE: ppu-sched
-  HOST_VOLUMES: "/nas_aisw:/nas_aisw,/wl_nas:/mnt/wl_nas"
   SOURCE_DIR: /workspace/source
   NODE_SELECTOR: "board-type=ZW-M890P"
   PIP_INDEX: https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
@@ -145,7 +144,6 @@ jobs:
           nnodes: 0
           nproc_per_node: 2
           node_selector: ${{ env.NODE_SELECTOR }}
-          host_volumes: ${{ env.HOST_VOLUMES }}
           image: ${{ env.IMAGE }}
           namespace: ${{ env.NAMESPACE }}
           source_dir: ${{ env.SOURCE_DIR }}
