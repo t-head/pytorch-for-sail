@@ -590,6 +590,11 @@ list(APPEND PPU_NVCC_FLAGS
   "-D__HGGC_NO_HALF2_OPERATORS__"
   "-D__HGGC_NO_BFLOAT16_CONVERSIONS__")
 
+# PPU_SDK >= 2.3 renamed the CCCL wrapped-namespace knob (cub moved under sail::).
+if(HGGC_VERSION VERSION_GREATER_EQUAL 2.3)
+  list(APPEND PPU_NVCC_FLAGS "-DSAIL_CUB_WRAPPED_NAMESPACE=at_cuda_detail")
+endif()
+
 # Fold into CMAKE_HG_FLAGS
 foreach(FLAG ${PPU_NVCC_FLAGS})
   string(FIND "${FLAG}" " " flag_space_position)

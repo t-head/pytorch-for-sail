@@ -278,6 +278,7 @@ if sys.version_info < python_min_version:
     )
     sys.exit(-1)
 
+import atexit
 import filecmp
 import glob
 import importlib
@@ -1923,6 +1924,45 @@ def _sailify_fingerprint() -> str:
     return f"sources={count} newest_mtime={newest:.0f}"
 
 
+# PPU_SDK 2.3 moved cub/thrust under sail::.
+_PPU_SDK_2_3 = 20300
+
+
+def _sailify_extra_mappings(sdk_version) -> str:
+    """Extra-mapping file for sailify.
+
+    The PPU_SDK >= 2.3 renames (cub under ``sail::`` behind the wrapped
+    namespace) must not run on older SDKs, so they live in their own file and
+    are prepended only from 2.3 on.
+    """
+    base = CWD / "third_party" / "sailify_torch_extra_mappings.json"
+    from sailify.ppu_sdk_version import version_to_int
+
+    if not (sdk_version and version_to_int(sdk_version) >= _PPU_SDK_2_3):
+        return str(base)
+    sdk23 = CWD / "third_party" / "sailify_torch_extra_mappings_sdk23.json"
+    mappings = json.loads(sdk23.read_text()) + json.loads(base.read_text())
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump(mappings, fh)
+    atexit.register(Path(fh.name).unlink, missing_ok=True)
+    return fh.name
+
+
+def _sailify_sdk_version():
+    sailify_src = CWD / "third_party" / "sailify"
+    if not sailify_src.is_dir():
+        raise FileNotFoundError(
+            f"sailify source not found at {sailify_src}. "
+            "Ensure the submodule is checked out."
+        )
+    # Make sailify importable without `pip install -e`
+    if str(sailify_src) not in sys.path:
+        sys.path.insert(0, str(sailify_src))
+    from sailify.ppu_sdk_version import detect_ppu_sdk_version
+
+    return detect_ppu_sdk_version()
+
+
 def run_sailify_conversion() -> bool:
     """Convert this tree's CUDA sources to PPU. Returns True when the conversion
     was in place (so the caller should keep building this tree), False when it
@@ -1974,10 +2014,15 @@ def run_sailify_conversion() -> bool:
 
     marker = Path(out_dir, SAILIFY_MARKER)
     fingerprint = _sailify_fingerprint()
+    sdk_version = _sailify_sdk_version()
     forced = str2bool(os.getenv("SAILIFY_FORCE"))
     if marker.is_file() and not forced:
         previous = marker.read_text(encoding="utf-8")
-        if f"fingerprint: {fingerprint}\n" in previous:
+        # The conversion depends on the PPU SDK as well as on the sources.
+        if (
+            f"fingerprint: {fingerprint}\n" in previous
+            and f"ppu_sdk_version: {sdk_version}\n" in previous
+        ):
             print(
                 f"sailify: {out_dir} is already up to date ({fingerprint}); "
                 "skipping conversion. Use SAILIFY_FORCE=1 to convert anyway."
@@ -1988,6 +2033,7 @@ def run_sailify_conversion() -> bool:
         print("sailify: sources changed since the last conversion, re-converting.")
         print(f"  recorded: {previous.strip()}")
         print(f"  current : fingerprint: {fingerprint}")
+        print(f"  current : ppu_sdk_version: {sdk_version}")
         print(
             "  NOTE: this overwrites source files in the target tree; any edits "
             "made there will be lost."
@@ -2004,7 +2050,7 @@ def run_sailify_conversion() -> bool:
         sys.path.insert(0, str(sailify_src))
     from sailify.sailify_python import sailify
 
-    extra_mapping = str(CWD / "third_party" / "sailify_torch_extra_mappings.json")
+    extra_mapping = _sailify_extra_mappings(sdk_version)
     print(f"=== sailify: {CWD} -> {'(in place)' if in_place else out_dir} ===")
     # Drop a stale marker first: if the conversion dies halfway the tree is
     # inconsistent, and no marker means the next run redoes it instead of
@@ -2025,7 +2071,8 @@ def run_sailify_conversion() -> bool:
 
     # Written only on success, so an interrupted run leaves no marker.
     marker.write_text(
-        f"source: {CWD}\nin_place: {in_place}\nfingerprint: {fingerprint}\n",
+        f"source: {CWD}\nin_place: {in_place}\nfingerprint: {fingerprint}\n"
+        f"ppu_sdk_version: {sdk_version}\n",
         encoding="utf-8",
     )
     if not in_place:
