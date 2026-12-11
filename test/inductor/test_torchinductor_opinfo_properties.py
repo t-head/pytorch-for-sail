@@ -918,8 +918,10 @@ class TestOpInfoProperties(TestCase):
 
                 # Compiled output
                 if (
-                    getattr(torch.version, "ppu", None) is not None
-                    or getattr(torch.version, "sail", None) is not None
+                    (
+                        getattr(torch.version, "ppu", None) is not None
+                        or getattr(torch.version, "sail", None) is not None
+                    )
                     and op.name == "nn.functional.silu"
                     and backend == "inductor_default"
                     and dtype == torch.bfloat16
