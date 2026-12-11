@@ -5079,6 +5079,7 @@ class TestFXCUDA(JitTestCase):
             result = compiled_model(torch.randn(10, 10, device=device))
 
         actual_traces = _enrich_profiler_traces(prof)
+        is_sail = bool(getattr(torch.version, "sail", None))
 
         if torch.version.hip:
             actual_traces = '\n'.join(
@@ -5088,6 +5089,9 @@ class TestFXCUDA(JitTestCase):
             )
             kernel_event = "hipExtModuleLaunchKernel"
             kernel_event_relu = "hipLaunchKernel"
+        elif is_sail:
+            kernel_event = "hgLaunchKernelEx"
+            kernel_event_relu = "hggcLaunchKernel"
         else:
             kernel_event = "cudaLaunchKernel"
             kernel_event_relu = "cudaLaunchKernel"
@@ -5116,12 +5120,23 @@ class TestFXCUDA(JitTestCase):
                     "event=cudaStreamIsCapturing node=addmm_1 "
                     "stack_trace=x = self.linear2(x)\n"
                 ) * 2
+            linear1_runtime_events = ""
+            linear2_runtime_events = ""
+            if is_sail:
+                linear1_runtime_events = (
+                    "event=hggcGetDeviceProperties node=addmm stack_trace=x = self.linear1(x)\n"
+                    "event=hggcFree node=addmm stack_trace=x = self.linear1(x)\n"
+                )
+                linear2_runtime_events = (
+                    "event=hggcGetDeviceProperties node=addmm_1 stack_trace=x = self.linear2(x)\n"
+                    "event=hggcFree node=addmm_1 stack_trace=x = self.linear2(x)\n"
+                )
             expected = f"""\
 event=aten::t node=t stack_trace=x = self.linear1(x)
 event=aten::transpose node=t stack_trace=x = self.linear1(x)
 event=aten::as_strided node=t stack_trace=x = self.linear1(x)
 event=aten::addmm node=addmm stack_trace=x = self.linear1(x)
-{capture_1}event={kernel_event} node=addmm stack_trace=x = self.linear1(x)
+{linear1_runtime_events}{capture_1}event={kernel_event} node=addmm stack_trace=x = self.linear1(x)
 event=aten::relu node=relu stack_trace=x = self.relu(x)
 event=aten::clamp_min node=relu stack_trace=x = self.relu(x)
 event={kernel_event_relu} node=relu stack_trace=x = self.relu(x)
@@ -5129,7 +5144,7 @@ event=aten::t node=t_1 stack_trace=x = self.linear2(x)
 event=aten::transpose node=t_1 stack_trace=x = self.linear2(x)
 event=aten::as_strided node=t_1 stack_trace=x = self.linear2(x)
 event=aten::addmm node=addmm_1 stack_trace=x = self.linear2(x)
-{capture_2}event={kernel_event} node=addmm_1 stack_trace=x = self.linear2(x)"""
+{linear2_runtime_events}{capture_2}event={kernel_event} node=addmm_1 stack_trace=x = self.linear2(x)"""
             self.assertExpectedInline(actual_traces, expected)
 
     @torch.fx.experimental._config.patch("enrich_profiler_metadata", True)
@@ -5167,7 +5182,12 @@ event=aten::addmm node=addmm_1 stack_trace=x = self.linear2(x)
             result_b = compiled_b(torch.randn(1, 3, 8, 8, device=device))
 
         actual_traces = _enrich_profiler_traces(prof)
-        kernel_event = "hipLaunchKernel" if torch.version.hip else "cudaLaunchKernel"
+        if torch.version.hip:
+            kernel_event = "hipLaunchKernel"
+        elif getattr(torch.version, "sail", None):
+            kernel_event = "hggcLaunchKernel"
+        else:
+            kernel_event = "cudaLaunchKernel"
         self.assertExpectedInline(
             actual_traces,
             f"""\
@@ -5217,7 +5237,12 @@ event={kernel_event} node=sub stack_trace=return x - 1""",
             )
 
         actual_traces = _enrich_profiler_traces(prof)
-        kernel_event = "hipLaunchKernel" if torch.version.hip else "cudaLaunchKernel"
+        if torch.version.hip:
+            kernel_event = "hipLaunchKernel"
+        elif getattr(torch.version, "sail", None):
+            kernel_event = "hggcLaunchKernel"
+        else:
+            kernel_event = "cudaLaunchKernel"
         self.assertExpectedInline(
             actual_traces,
             f"""\

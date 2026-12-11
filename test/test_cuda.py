@@ -4242,7 +4242,7 @@ torch.cuda.synchronize()
             capture(g3)
             self.assertGreater(os.path.getsize(p3), 0)
             with self.assertRaisesRegex(
-                RuntimeError, r"No (cuda|hip)Graph_t is available"
+                RuntimeError, r"No (cuda|hip|hggc)Graph_t is available"
             ):
                 g3.debug_dump(os.path.join(tempdir, "nope.dot"))
 
@@ -6229,7 +6229,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
 
         with self.assertRaisesRegex(
             RuntimeError,
-            r"No (cuda|hip)Graph_t is available",
+            r"No (cuda|hip|hggc)Graph_t is available",
         ):
             raw_pointer = graph.raw_cuda_graph()
 
@@ -10821,6 +10821,14 @@ for args in ((a, b), (a, b, False)):
             "reserved_bytes_by_private_pools"
         ][pool_id]
 
+    def _private_pool_snapshot_reserved_bytes(self, pool_id):
+        return sum(
+            segment["total_size"]
+            for segment in torch.cuda.memory_snapshot()
+            if segment["device"] == torch.cuda.current_device()
+            and tuple(segment["segment_pool_id"]) == pool_id
+        )
+
     def _check_reserved_bytes_by_private_pools(self):
         # 5M float32 elements = 20MB per tensor, above kMinLargeAlloc (10MB)
         NELEMS = 5 * 1024 * 1024
@@ -10879,6 +10887,9 @@ for args in ((a, b), (a, b, False)):
         self.assertEqual(reserved_bytes["freed"], reserved_after_alloc)
 
         # Case 5: Two private pools maintain separate entries.
+        is_sail_or_ppu = bool(
+            getattr(torch.version, "sail", None) or getattr(torch.version, "ppu", None)
+        )
         pool1 = torch.cuda.MemPool()
         pool2 = torch.cuda.MemPool()
         pool1_id = pool1.id
@@ -10886,12 +10897,28 @@ for args in ((a, b), (a, b, False)):
         with torch.cuda.use_mem_pool(pool1):
             t1 = torch.randn(NELEMS, device="cuda", dtype=torch.float32)
         reserved1 = self._reserved_bytes_by_private_pool(pool1_id)["all"]["current"]
-        self.assertEqual(reserved1, TENSOR_SIZE)
+        if is_sail_or_ppu:
+            self.assertGreaterEqual(reserved1, TENSOR_SIZE)
+            self.assertEqual(
+                reserved1, self._private_pool_snapshot_reserved_bytes(pool1_id)
+            )
+        else:
+            self.assertEqual(reserved1, TENSOR_SIZE)
 
         with torch.cuda.use_mem_pool(pool2):
             t2 = torch.randn(NELEMS, device="cuda", dtype=torch.float32)
         reserved2 = self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"]
-        self.assertEqual(reserved2, TENSOR_SIZE)
+        if is_sail_or_ppu:
+            self.assertGreaterEqual(reserved2, TENSOR_SIZE)
+            self.assertEqual(
+                reserved2, self._private_pool_snapshot_reserved_bytes(pool2_id)
+            )
+            self.assertEqual(
+                self._reserved_bytes_by_private_pool(pool1_id)["all"]["current"],
+                reserved1,
+            )
+        else:
+            self.assertEqual(reserved2, TENSOR_SIZE)
 
         # Deleting one pool zeros only that pool's current bytes.
         del t1
@@ -10900,10 +10927,20 @@ for args in ((a, b), (a, b, False)):
         self.assertEqual(
             self._reserved_bytes_by_private_pool(pool1_id)["all"]["current"], 0
         )
-        self.assertEqual(
-            self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"],
-            TENSOR_SIZE,
-        )
+        if is_sail_or_ppu:
+            self.assertEqual(
+                self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"],
+                reserved2,
+            )
+            self.assertEqual(self._private_pool_snapshot_reserved_bytes(pool1_id), 0)
+            self.assertEqual(
+                self._private_pool_snapshot_reserved_bytes(pool2_id), reserved2
+            )
+        else:
+            self.assertEqual(
+                self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"],
+                TENSOR_SIZE,
+            )
 
         # Deleting the second pool also zeros it, while the entry remains.
         del t2
@@ -10912,6 +10949,8 @@ for args in ((a, b), (a, b, False)):
         self.assertEqual(
             self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"], 0
         )
+        if is_sail_or_ppu:
+            self.assertEqual(self._private_pool_snapshot_reserved_bytes(pool2_id), 0)
 
     @serialTest()
     def test_reserved_bytes_by_private_pools(self):
