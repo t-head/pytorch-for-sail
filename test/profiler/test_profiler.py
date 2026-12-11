@@ -372,11 +372,12 @@ with profile(activities=[ProfilerActivity.CUDA]):
                 if disable_external_correlation:
                     self.assertTrue("External id" not in event["args"])
                 else:
-                    excluded_events = (
-                        {"hipDeviceSynchronize"}
-                        if TEST_WITH_ROCM
-                        else {"cudaDeviceSynchronize"}
-                    )
+                    if TEST_WITH_ROCM:
+                        excluded_events = {"hipDeviceSynchronize"}
+                    elif getattr(torch.version, "sail", None):
+                        excluded_events = {"hggcDeviceSynchronize"}
+                    else:
+                        excluded_events = {"cudaDeviceSynchronize"}
                     if event["name"] not in excluded_events:
                         self.assertTrue("External id" in event["args"])
                         self.assertTrue(event["args"]["External id"] > 0)

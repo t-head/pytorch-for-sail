@@ -1075,6 +1075,7 @@ class TestUtilsInternal(TestCase):
                     },
                 ),
                 unittest.mock.patch.object(torch.version, "hip", None),
+                unittest.mock.patch("torch._smi.is_sail_mode", return_value=False),
                 unittest.mock.patch.object(
                     torch.cuda, "_get_pynvml_handler", return_value="handle"
                 ) as get_pynvml_handler,
@@ -1088,6 +1089,37 @@ class TestUtilsInternal(TestCase):
             calls,
             [("max_clock", "handle", 1), "shutdown"],
         )
+
+    def test_max_clock_rate_uses_ppu_smi_in_sail_mode(self):
+        triton = types.ModuleType("triton")
+        triton_testing = types.ModuleType("triton.testing")
+        nvsmi = unittest.mock.Mock(
+            side_effect=AssertionError("NVIDIA clock query in SAIL mode")
+        )
+        cast(Any, triton_testing).nvsmi = nvsmi
+        cast(Any, triton).testing = triton_testing
+
+        torch._utils_internal.max_clock_rate.cache_clear()
+        try:
+            with (
+                unittest.mock.patch.dict(
+                    sys.modules, {"triton": triton, "triton.testing": triton_testing}
+                ),
+                unittest.mock.patch("torch._smi.is_sail_mode", return_value=True),
+                unittest.mock.patch(
+                    "torch._smi.get_ppu_max_sm_clock_mhz", return_value=1300
+                ) as ppu_clock,
+                unittest.mock.patch.object(
+                    torch.cuda, "_get_pynvml_handler"
+                ) as get_pynvml_handler,
+            ):
+                self.assertEqual(torch._utils_internal.max_clock_rate(), 1300)
+                self.assertEqual(torch._utils_internal.max_clock_rate(), 1300)
+                ppu_clock.assert_called_once_with()
+                nvsmi.assert_not_called()
+                get_pynvml_handler.assert_not_called()
+        finally:
+            torch._utils_internal.max_clock_rate.cache_clear()
 
 
 @deprecated()
