@@ -4696,6 +4696,7 @@ def forward(self, args_list: List[torch.Tensor]){maybe_return_annotation}:
             result = compiled_model(torch.randn(10, 10, device="cuda"))
 
         actual_traces = _enrich_profiler_traces(prof)
+        is_sail = bool(getattr(torch.version, "sail", None))
 
         if torch.version.hip:
             actual_traces = '\n'.join(
@@ -4704,6 +4705,9 @@ def forward(self, args_list: List[torch.Tensor]){maybe_return_annotation}:
             )
             kernel_event = "hipExtModuleLaunchKernel"
             kernel_event_relu = "hipLaunchKernel"
+        elif is_sail:
+            kernel_event = "hgLaunchKernelEx"
+            kernel_event_relu = "hggcLaunchKernel"
         else:
             kernel_event = "cudaLaunchKernel"
             kernel_event_relu = "cudaLaunchKernel"
@@ -4718,12 +4722,23 @@ def forward(self, args_list: List[torch.Tensor]){maybe_return_annotation}:
                 },
             )
         else:
+            linear1_runtime_events = ""
+            linear2_runtime_events = ""
+            if is_sail:
+                linear1_runtime_events = (
+                    "event=hggcGetDeviceProperties node=addmm stack_trace=x = self.linear1(x)\n"
+                    "event=hggcFree node=addmm stack_trace=x = self.linear1(x)\n"
+                )
+                linear2_runtime_events = (
+                    "event=hggcGetDeviceProperties node=addmm_1 stack_trace=x = self.linear2(x)\n"
+                    "event=hggcFree node=addmm_1 stack_trace=x = self.linear2(x)\n"
+                )
             expected = f"""\
 event=aten::t node=t stack_trace=x = self.linear1(x)
 event=aten::transpose node=t stack_trace=x = self.linear1(x)
 event=aten::as_strided node=t stack_trace=x = self.linear1(x)
 event=aten::addmm node=addmm stack_trace=x = self.linear1(x)
-event={kernel_event} node=addmm stack_trace=x = self.linear1(x)
+{linear1_runtime_events}event={kernel_event} node=addmm stack_trace=x = self.linear1(x)
 event=aten::relu node=relu stack_trace=x = self.relu(x)
 event=aten::clamp_min node=relu stack_trace=x = self.relu(x)
 event={kernel_event_relu} node=relu stack_trace=x = self.relu(x)
@@ -4731,7 +4746,7 @@ event=aten::t node=t_1 stack_trace=x = self.linear2(x)
 event=aten::transpose node=t_1 stack_trace=x = self.linear2(x)
 event=aten::as_strided node=t_1 stack_trace=x = self.linear2(x)
 event=aten::addmm node=addmm_1 stack_trace=x = self.linear2(x)
-event={kernel_event} node=addmm_1 stack_trace=x = self.linear2(x)"""
+{linear2_runtime_events}event={kernel_event} node=addmm_1 stack_trace=x = self.linear2(x)"""
             self.assertExpectedInline(actual_traces, expected)
 
     @unittest.skipIf(not torch.cuda.is_available(), "CUDA not available")
@@ -4770,7 +4785,12 @@ event={kernel_event} node=addmm_1 stack_trace=x = self.linear2(x)"""
             result_b = compiled_b(torch.randn(1, 3, 8, 8, device="cuda"))
 
         actual_traces = _enrich_profiler_traces(prof)
-        kernel_event = "hipLaunchKernel" if torch.version.hip else "cudaLaunchKernel"
+        if torch.version.hip:
+            kernel_event = "hipLaunchKernel"
+        elif getattr(torch.version, "sail", None):
+            kernel_event = "hggcLaunchKernel"
+        else:
+            kernel_event = "cudaLaunchKernel"
         self.assertExpectedInline(actual_traces, f"""\
 event=aten::add node=add stack_trace=return x + 1
 event={kernel_event} node=add stack_trace=return x + 1
@@ -4815,7 +4835,12 @@ event={kernel_event} node=sub stack_trace=return x - 1"""
             result = compiled_model(torch.randn(10, 10, device="cuda"), torch.randn(10, 10, device="cuda"))
 
         actual_traces = _enrich_profiler_traces(prof)
-        kernel_event = "hipLaunchKernel" if torch.version.hip else "cudaLaunchKernel"
+        if torch.version.hip:
+            kernel_event = "hipLaunchKernel"
+        elif getattr(torch.version, "sail", None):
+            kernel_event = "hggcLaunchKernel"
+        else:
+            kernel_event = "cudaLaunchKernel"
         self.assertExpectedInline(actual_traces, f"""\
 event=aten::mul node=mul stack_trace=m = torch.mul(x, y)
 event={kernel_event} node=mul stack_trace=m = torch.mul(x, y)

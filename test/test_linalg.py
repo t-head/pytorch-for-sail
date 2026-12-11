@@ -10190,11 +10190,13 @@ class TestLinalgCudaOnly(TestCase):
             torch.matmul(A, B)
 
             validators = get_tunableop_validators()
-            for key in ("PT_VERSION", "CUBLASLT_VERSION", "CUDA_DEVICE"):
+            is_sail = bool(getattr(torch.version, "sail", None))
+            device_key = "HGGC_DEVICE" if is_sail else "CUDA_DEVICE"
+            for key in ("PT_VERSION", "CUBLASLT_VERSION", device_key):
                 self.assertIn(key, validators)
 
             self.assertRegex(validators["CUBLASLT_VERSION"], r"^\d+$")
-            self.assertRegex(validators["CUDA_DEVICE"], r"^\d+\.\d+:.+")
+            self.assertRegex(validators[device_key], r"^\d+\.\d+:.+")
 
     @dtypes(torch.half)
     def test_minimum_tuning_iteration_tunableop(self, device, dtype):
@@ -11287,9 +11289,14 @@ class TestLinalgCudaOnly(TestCase):
             # launched per PyTorch API. The kernels have string
             # that always starts with `Cijk*`
             mm_key = 'Cijk' if TEST_WITH_ROCM else 'kernel'
+            is_sail = bool(getattr(torch.version, "sail", None))
             events = prof.events()
             for evt in events:
-                if mm_key in evt.name:
+                is_kernel = (
+                    evt.device_type == torch.autograd.DeviceType.CUDA
+                    if is_sail else mm_key in evt.name
+                )
+                if is_kernel:
                     self.assertEqual(evt.count, 1)
                     kernel_count = kernel_count + 1
 
