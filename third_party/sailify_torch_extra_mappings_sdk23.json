@@ -1,0 +1,8 @@
+[
+    ["at_cuda_detail::cub", "at_cuda_detail::sail::cub"],
+    ["at_cuda_detail::sail::cub::", "SAILIFY_QUALIFIED_CUB_A_"],
+    ["NO_ROCM(at_cuda_detail)::sail::cub::", "SAILIFY_QUALIFIED_CUB_B_"],
+    ["sail::cub::", "at_cuda_detail::sail::cub::"],
+    ["SAILIFY_QUALIFIED_CUB_A_", "at_cuda_detail::sail::cub::"],
+    ["SAILIFY_QUALIFIED_CUB_B_", "NO_ROCM(at_cuda_detail)::sail::cub::"]
+]
