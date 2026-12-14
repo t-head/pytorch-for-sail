@@ -64,31 +64,63 @@ RUN set -eux; \
 
 RUN python3 -m pip install --no-cache-dir \
         --index-url "${ALIYUN_PIP_INDEX}" \
+        "absl-py==2.1.0" \
+        "appdirs==1.4.4" \
         "asttokens==3.0.2" \
+        "astunparse==1.6.3" \
+        "attrs==26.1.0" \
+        "audioread==3.0.1" \
         "build==1.6.1" \
+        "cachetools==5.3.3" \
         "certifi==2026.7.22" \
+        "cffi==1.17.1" \
         "charset-normalizer==3.5.2" \
         "click==8.3.3" \
+        "cloud-tpu-client==0.10" \
         "cmake==4.4.3" \
+        "coloredlogs==15.0.1" \
+        "dataclasses==0.6" \
+        "dateparser==1.1.7" \
+        "decorator==5.1.1" \
         "dnspython==2.8.0" \
+        "elastic-transport==8.17.1" \
+        "elasticsearch==8.5.3" \
         "executing==2.2.1" \
         "expecttest==0.3.0" \
         "filelock==4.0.7" \
+        "flatbuffers==23.1.4" \
         "fsspec==2026.9.0" \
+        "future==0.18.2" \
+        "google-api-core==1.34.1" \
+        "google-api-python-client==1.8.0" \
+        "google-auth==2.29.0" \
+        "google-auth-httplib2==0.2.0" \
+        "googleapis-common-protos==1.63.0" \
+        "httplib2==0.22.0" \
+        "huggingface-hub==0.17.3" \
+        "humanfriendly==10.0" \
         "hypothesis==6.168.3" \
         "idna==3.20" \
         "importlib_metadata==9.0.1" \
+        "intel-openmp==2021.1.1" \
+        "iopath==0.1.10" \
         "ipython==9.17.1" \
         "ipython_pygments_lexers==1.1.1" \
         "jedi==0.20.0" \
         "Jinja2==3.1.6" \
+        "joblib==1.4.2" \
         "lintrunner==0.13.1" \
+        "llvmlite==0.50.0" \
         "MarkupSafe==3.0.3" \
         "matplotlib-inline==0.2.2" \
+        "mkl==2021.1.1" \
+        "mkl-include==2021.1.1" \
         "mpmath==1.3.0" \
         "networkx==3.7" \
         "ninja==1.13.2" \
+        "numba==0.68.1" \
         "numpy==2.5.3" \
+        "oauth2client==4.1.3" \
         "optree==0.20.0" \
         "packaging==26.3" \
         "parso==0.8.7" \
@@ -96,24 +128,50 @@ RUN python3 -m pip install --no-cache-dir \
         "pexpect==4.9.0" \
         "pillow==12.3.0" \
         "pip==26.2.1" \
+        "pooch==1.6.0" \
+        "portalocker==2.6.0" \
         "prompt_toolkit==3.0.53" \
+        "protobuf==3.20.3" \
         "psutil==7.2.2" \
         "ptyprocess==0.7.0" \
         "pure_eval==0.2.4" \
+        "pyasn1==0.6.5" \
+        "pyasn1_modules==0.4.0" \
+        "pycparser==2.21" \
         "Pygments==2.21.0" \
+        "pyparsing==3.0.8" \
         "pyproject_hooks==1.3.3" \
+        "python-dateutil==2.8.2" \
         "python-etcd==0.4.5" \
+        "pytz==2022.1" \
+        "pytz-deprecation-shim==0.1.0.post0" \
         "PyYAML==6.0.3" \
+        "regex==2023.10.3" \
         "requests==2.34.2" \
+        "resampy==0.4.2" \
+        "rsa==4.9" \
+        "safetensors==0.4.0" \
         "scikit_build_core==1.1.0" \
+        "scikit-learn==1.4.2" \
+        "scipy==1.18.1" \
         "setuptools==81.0.0" \
         "six==1.17.0" \
         "sortedcontainers==2.4.0" \
+        "SoundFile==0.10.3.post1" \
         "spin==0.18" \
         "stack-data==0.6.3" \
         "sympy==1.14.0" \
+        "tbb==2021.1.1" \
+        "threadpoolctl==3.1.0" \
+        "tifffile==2022.10.10" \
+        "tlparse==0.3.20" \
+        "tokenizers==0.20.3" \
+        "tqdm==4.64.0" \
         "traitlets==5.16.1" \
         "typing_extensions==4.16.0" \
+        "tzdata==2022.7" \
+        "tzlocal==4.2" \
+        "uritemplate==3.0.1" \
         "urllib3==2.8.0" \
         "uv==0.12.21" \
         "wcwidth==0.9.1" \
@@ -127,7 +185,6 @@ RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
         && HGGCRT_VERSION="${PCCL_HGGCRT}" python3 -m pip install \
             --no-cache-dir \
             --no-deps \
-            --only-binary=:all: \
             --index-url "${SAIL_PIP_INDEX}" \
             "${spec}" \
         || exit 1; \
