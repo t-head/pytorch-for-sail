@@ -156,7 +156,6 @@ RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
         && HGGCRT_VERSION="${PCCL_HGGCRT}" python3 -m pip install \
             --no-cache-dir \
             --no-deps \
-            --only-binary=:all: \
             --index-url "${SAIL_PIP_INDEX}" \
             "${spec}" \
         || exit 1; \
