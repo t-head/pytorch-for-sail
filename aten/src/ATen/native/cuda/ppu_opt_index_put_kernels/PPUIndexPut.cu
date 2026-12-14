@@ -15,6 +15,7 @@
 #include <ATen/ops/_assert_async.h>
 #include <ATen/ops/ge.h>
 #include <ATen/ops/lt.h>
+#include <ATen/ops/zeros.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/util/env.h>
 
@@ -98,7 +99,10 @@ __global__ void index_put_accumulate_pair_kernel(
 }
 
 // accumulate=False fast path: pure row permutation copy with 16B vector accesses.
-// Duplicate indices keep the native non-deterministic "one write wins" semantics.
+// Only eligible for duplicate-free indices: with duplicates the native iterator
+// path is a scheduling-dependent "one write wins" race, and this kernel's
+// different thread mapping would pick a different winner (bitwise divergence).
+// Callers must screen duplicates out via index_put_copy_has_duplicates first.
 // Bounds and negative-index wrapping match the native gpu_index_kernel assert.
 template <typename offset_t, typename index_t>
 __global__ void index_put_copy_kernel(
@@ -120,6 +124,56 @@ __global__ void index_put_copy_kernel(
     const int64_t dst = raw < 0 ? raw + static_cast<int64_t>(self_rows) : raw;
     self[static_cast<offset_t>(dst) * self_row_chunks + chunk] = value[q];
   }
+}
+
+// O(n) duplicate screen for the copy fast path. Each destination row claims a
+// slot with atomicAdd; any row claimed twice raises the device flag. The host
+// reads the flag (one small sync) and falls back to the native iterator kernel
+// when duplicates exist, because the native race winner cannot be reproduced.
+template <typename index_t>
+__global__ void index_put_copy_dup_detect_kernel(
+    const index_t* index,
+    int64_t n,
+    int64_t self_rows,
+    int32_t* seen,
+    int32_t* flag) {
+  const int64_t stride = static_cast<int64_t>(blockDim.x) * gridDim.x;
+  for (int64_t q = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+       q < n; q += stride) {
+    const int64_t raw = static_cast<int64_t>(index[q]);
+    CUDA_KERNEL_ASSERT(raw >= -self_rows && raw < self_rows);
+    const int64_t dst = raw < 0 ? raw + self_rows : raw;
+    if (atomicAdd(&seen[dst], 1) > 0) {
+      atomicExch(flag, 1);
+    }
+  }
+}
+
+// Returns true when the index contains duplicate destination rows (or the
+// screen could not run). On true the caller must use the native path.
+static bool index_put_copy_has_duplicates(
+    const void* index_ptr,
+    int64_t n,
+    int64_t self_rows,
+    bool index_is_int,
+    int blocks,
+    c10::DeviceIndex device) {
+  const auto stream = at::cuda::getCurrentCUDAStream(device);
+  auto seen = at::zeros({self_rows}, at::TensorOptions()
+      .dtype(at::kInt).device(at::kCUDA, device));
+  auto flag = at::zeros({1}, at::TensorOptions()
+      .dtype(at::kInt).device(at::kCUDA, device));
+  if (index_is_int) {
+    index_put_copy_dup_detect_kernel<int32_t><<<blocks, kIndexPutThreads, 0, stream>>>(
+        static_cast<const int32_t*>(index_ptr), n, self_rows,
+        seen.mutable_data_ptr<int32_t>(), flag.mutable_data_ptr<int32_t>());
+  } else {
+    index_put_copy_dup_detect_kernel<int64_t><<<blocks, kIndexPutThreads, 0, stream>>>(
+        static_cast<const int64_t*>(index_ptr), n, self_rows,
+        seen.mutable_data_ptr<int32_t>(), flag.mutable_data_ptr<int32_t>());
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return flag.cpu().item<int32_t>() != 0;
 }
 
 template <typename scalar_t, typename offset_t, typename index_t>
@@ -375,6 +429,14 @@ bool try_launch_index_put_copy_iter(
     return false;
   }
   const int64_t self_rows = index_size[0];
+  // Duplicate indices make the native iterator path a scheduling-dependent
+  // race whose winner this kernel's thread mapping cannot reproduce; screen
+  // them out (O(n) device pass + one flag sync) and fall back to native.
+  if (index_put_copy_has_duplicates(
+          iter.data_ptr(2), rows, self_rows, index_dtype == at::kInt,
+          index_put_blocks(rows), iter.device().index())) {
+    return false;
+  }
   const int64_t chunks_per_row = row_bytes / sizeof(uint4);
   const int64_t self_row_chunks = self_row_stride / sizeof(uint4);
   const int64_t chunks = rows * chunks_per_row;
