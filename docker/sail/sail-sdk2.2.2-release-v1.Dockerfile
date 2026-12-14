@@ -133,7 +133,7 @@ RUN python3 -m pip install --no-cache-dir \
         "setuptools==77.0.3" \
         "six==1.16.0" \
         "sortedcontainers==2.4.0" \
-        "SoundFile==0.10.3.post1" \
+        "SoundFile==0.14.0" \
         "sympy==1.14.0" \
         "tbb==2021.1.1" \
         "threadpoolctl==3.1.0" \
