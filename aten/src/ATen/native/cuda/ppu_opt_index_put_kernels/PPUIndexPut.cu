@@ -17,6 +17,7 @@
 #include <ATen/ops/lt.h>
 #include <ATen/ops/zeros.h>
 #include <c10/cuda/CUDAException.h>
+#include <c10/util/Exception.h>
 #include <c10/util/env.h>
 
 #include <cuda_bf16.h>
@@ -158,11 +159,22 @@ static bool index_put_copy_has_duplicates(
     bool index_is_int,
     int blocks,
     c10::DeviceIndex device) {
+  if (n <= 1) {
+    return false; // a single index cannot duplicate
+  }
   const auto stream = at::cuda::getCurrentCUDAStream(device);
-  auto seen = at::zeros({self_rows}, at::TensorOptions()
-      .dtype(at::kInt).device(at::kCUDA, device));
-  auto flag = at::zeros({1}, at::TensorOptions()
-      .dtype(at::kInt).device(at::kCUDA, device));
+  at::Tensor seen;
+  at::Tensor flag;
+  try {
+    seen = at::zeros({self_rows}, at::TensorOptions()
+        .dtype(at::kInt).device(at::kCUDA, device));
+    flag = at::zeros({1}, at::TensorOptions()
+        .dtype(at::kInt).device(at::kCUDA, device));
+  } catch (const c10::OutOfMemoryError&) {
+    // Screen buffer (4B/row, <= 1/4 of self's footprint) does not fit;
+    // fall back to native rather than fail an op native could run.
+    return true;
+  }
   if (index_is_int) {
     index_put_copy_dup_detect_kernel<int32_t><<<blocks, kIndexPutThreads, 0, stream>>>(
         static_cast<const int32_t*>(index_ptr), n, self_rows,
@@ -584,6 +596,9 @@ bool try_launch_index_put_sorted_opt(
       (value.scalar_type() != at::kBFloat16 &&
        value.scalar_type() != at::kHalf) ||
       !self.is_contiguous() || !value.is_contiguous() ||
+      !sorted_indices.is_contiguous() || !orig_indices.is_contiguous() ||
+      sorted_indices.scalar_type() != at::kLong ||
+      orig_indices.scalar_type() != at::kLong ||
       !index_put_opt_device_ok(self.get_device())) {
     return false;
   }
