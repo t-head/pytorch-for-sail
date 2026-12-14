@@ -157,7 +157,7 @@ RUN python3 -m pip install --no-cache-dir \
         "setuptools==81.0.0" \
         "six==1.17.0" \
         "sortedcontainers==2.4.0" \
-        "SoundFile==0.10.3.post1" \
+        "SoundFile==0.14.0" \
         "spin==0.18" \
         "stack-data==0.6.3" \
         "sympy==1.14.0" \
