@@ -603,6 +603,13 @@ bool try_launch_index_put_sorted_opt(
     return false;
   }
   const int64_t self_rows = self.size(0);
+  // Block-per-row grid scales with self_rows: for sparse scatters
+  // (self_rows > num_indices, average duplicates < 1) most blocks would
+  // binary-search and exit idle while the native grid scales with
+  // num_indices; leave those to native.
+  if (self_rows > num_indices) {
+    return false;
+  }
   if (self_rows <= 0 ||
       reinterpret_cast<std::uintptr_t>(self.data_ptr()) % sizeof(uint4) != 0 ||
       reinterpret_cast<std::uintptr_t>(value.data_ptr()) % sizeof(uint4) != 0) {
