@@ -17,6 +17,7 @@
 #include <ATen/ops/lt.h>
 #include <ATen/ops/zeros.h>
 #include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGraphsC10Utils.h>
 #include <c10/util/Exception.h>
 #include <c10/util/env.h>
 
@@ -88,10 +89,14 @@ __global__ void index_put_accumulate_pair_kernel(
     const offset_t row = q / half_width;
     const offset_t column = (q % half_width) * 2;
     const int64_t raw = static_cast<int64_t>(index[row]);
-    CUDA_KERNEL_ASSERT(raw >= -static_cast<int64_t>(self_rows) &&
-                       raw < static_cast<int64_t>(self_rows));
-    // Negative indices wrap like the native remainder/wrap paths.
-    const int64_t dst = raw < 0 ? raw + static_cast<int64_t>(self_rows) : raw;
+    // Remainder wrap matches native wrapIndexOnce (index.remainder(dim_size)),
+    // which wraps even under unsafe=True; the safe-path range check runs on
+    // the host via _assert_async before launch.
+    const int64_t rows64 = static_cast<int64_t>(self_rows);
+    int64_t dst = raw % rows64;
+    if (dst < 0) {
+      dst += rows64;
+    }
     const offset_t offset =
         static_cast<offset_t>(dst) * (half_width * 2) + column;
     // Use the SDK pair overload without adding assembly or changing SDK gates.
@@ -163,6 +168,12 @@ static bool index_put_copy_has_duplicates(
     return false; // a single index cannot duplicate
   }
   const auto stream = at::cuda::getCurrentCUDAStream(device);
+  // The flag readback below synchronizes the host, which is illegal during
+  // CUDA graph capture; fall back to the capture-safe native path instead.
+  if (c10::cuda::captureStatusMayInitCtx(stream) !=
+      c10::cuda::CaptureStatus::None) {
+    return true;
+  }
   at::Tensor seen;
   at::Tensor flag;
   try {
@@ -308,7 +319,9 @@ bool try_launch_index_put_accum_opt(
   if (indices.size() != 1 || !indices[0].has_value()) {
     return false;
   }
-  const Tensor& index = *indices[0];
+  // Copy the handle: List<optional<Tensor>>::operator[] returns a temporary
+  // optional, so binding a reference to its contents would dangle.
+  const Tensor index = *indices[0];
   if (self.device().type() != at::kCUDA ||
       value.device() != self.device() || index.device() != self.device()) {
     return false;
@@ -360,6 +373,12 @@ bool try_launch_index_put_accum_opt(
   const int64_t row_elems = self.numel() / self_rows;
   const int64_t row_bytes = row_elems * self.element_size();
   if (row_elems % 2 != 0 || row_bytes % sizeof(uint32_t) != 0) {
+    return false;
+  }
+  // Narrow rows (<= warp size) take native's small-stride kernel, which sums
+  // all duplicate contributions in fp32 and rounds once; pair atomics round
+  // per duplicate and would diverge bitwise. Keep narrow rows on native.
+  if (row_elems <= at::cuda::warp_size()) {
     return false;
   }
   const bool aligned =
@@ -441,6 +460,12 @@ bool try_launch_index_put_copy_iter(
     return false;
   }
   const int64_t self_rows = index_size[0];
+  // Sparse updates: the duplicate screen zeroes 4B per destination row, so a
+  // tiny update into a huge tensor would memset a huge scratch buffer. Leave
+  // sparse scatters to the native iterator path.
+  if (self_rows > 8 * rows) {
+    return false;
+  }
   // Duplicate indices make the native iterator path a scheduling-dependent
   // race whose winner this kernel's thread mapping cannot reproduce; screen
   // them out (O(n) device pass + one flag sync) and fall back to native.
@@ -602,12 +627,29 @@ bool try_launch_index_put_sorted_opt(
       !index_put_opt_device_ok(self.get_device())) {
     return false;
   }
+  // _index_put_impl_ does not require matching dtypes upstream; native fails
+  // cleanly in data_ptr<scalar_t>(), while this hook reinterprets pointers,
+  // so require an exact match here.
+  if (self.scalar_type() != value.scalar_type()) {
+    return false;
+  }
+  // Narrow rows (<= warp size) take native's small-stride kernel, which sums
+  // all duplicates in fp32 and rounds once; our per-duplicate rounding would
+  // diverge bitwise. Keep narrow rows on native.
+  if (sliceSize <= at::cuda::warp_size()) {
+    return false;
+  }
   const int64_t self_rows = self.size(0);
   // Block-per-row grid scales with self_rows: for sparse scatters
   // (self_rows > num_indices, average duplicates < 1) most blocks would
   // binary-search and exit idle while the native grid scales with
   // num_indices; leave those to native.
   if (self_rows > num_indices) {
+    return false;
+  }
+  // One block per destination row: stay within the device grid-x limit.
+  if (self_rows >
+      at::cuda::getDeviceProperties(self.get_device())->maxGridSize[0]) {
     return false;
   }
   if (self_rows <= 0 ||

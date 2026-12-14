@@ -26,6 +26,11 @@ NATIVE_PUT_KERNEL = "index_elementwise_kernel"
 def _is_ppu_sm89():
     if not torch.cuda.is_available():
         return False
+    # NVIDIA Ada (4090/L40) also reports (8, 9); require a PPU/SAIL build
+    # (torch.version.ppu / torch.version.sail are non-None only there).
+    if not (getattr(torch.version, "sail", None)
+            or getattr(torch.version, "ppu", None)):
+        return False
     major, minor = torch.cuda.get_device_capability()
     return (major, minor) == (8, 9)
 
@@ -144,28 +149,31 @@ class TestIndexPutOpt(TestCase):
         self.assertTrue(any(OPT_ACCUM_KERNEL in n for n in names), names)
 
     def test_accum_negative_index_unsafe(self):
-        # unsafe 负索引：native 本身不回绕（ON/OFF 行为一致），
-        # 用 DISABLE 子进程取 native 结果做逐位对照
+        # unsafe 深负索引：native wrapIndexOnce 仍做 remainder 回绕（-514 -> 510），
+        # 优化路径必须一致；用 DISABLE 子进程取 native 结果做逐位对照。
+        # 注意 _unsafe_index_put 是函数式 API（不改输入），须用 _index_put_impl_
+        # 显式传 unsafe=True 才走原地 unsafe 路径；索引不得撞行（重复下原子加
+        # 顺序非确定，逐位对照无意义）
         code = (
             "import torch\n"
             "torch.manual_seed(20261214)\n"
             "b=torch.randn(512,256,device='cuda',dtype=torch.bfloat16)\n"
-            "i=torch.tensor([-1,7],device='cuda')\n"
-            "v=torch.randn(2,256,device='cuda',dtype=torch.bfloat16)\n"
-            "torch._unsafe_index_put(b,(i,),v,True)\n"
+            "i=torch.tensor([-1,-514,7],device='cuda')\n"
+            "v=torch.randn(3,256,device='cuda',dtype=torch.bfloat16)\n"
+            "torch._index_put_impl_(b,(i,),v,True,True)\n"
             "torch.save(b.cpu(),'/tmp/ppu_neg_unsafe_ref.pt')\n"
         )
         env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
         out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
                              capture_output=True, text=True, timeout=600)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-        ref = torch.load("/tmp/ppu_neg_unsafe_ref.pt").to(self.device)
+        ref = torch.load("/tmp/ppu_neg_unsafe_ref.pt", weights_only=True).to(self.device)
         torch.manual_seed(20261214)
         base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
-        idx = torch.tensor([-1, 7], device=self.device)
-        val = torch.randn(2, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.tensor([-1, -514, 7], device=self.device)
+        val = torch.randn(3, 256, device=self.device, dtype=torch.bfloat16)
         got = base.clone()
-        torch._unsafe_index_put(got, (idx,), val, True)
+        torch._index_put_impl_(got, (idx,), val, True, True)
         self.assertEqual(got, ref, atol=0, rtol=0)
 
     # ---------- accumulate=False: vectorized row copy ----------
@@ -180,9 +188,10 @@ class TestIndexPutOpt(TestCase):
         idx = torch.randperm(rows, device=self.device)[:n_idx].to(index_dtype)
         got = base.clone()
         got.index_put_((idx,), values)
-        ref = base.clone()
-        ref.index_put_((idx.long(),), values)
-        self.assertEqual(got, ref, atol=0, rtol=0)
+        # CPU 独立参考：GPU 上 ref.index_put_ 会走同一优化 kernel，失去对照意义
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu().long(),), values.cpu())
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
         probe = base.clone()
         names = _kernel_names(lambda: probe.index_put_((idx,), values))
         self.assertTrue(any(OPT_COPY_KERNEL in n for n in names), names)
@@ -213,6 +222,11 @@ class TestIndexPutOpt(TestCase):
             cand = values[idx == dst]
             ok = (cand == got[dst]).any(dim=0).all()
             self.assertTrue(ok, f"dst row {dst} has element from no source row")
+        # 重复筛查必须回落 native iterator（竞态赢家不可复现）
+        probe = base.clone()
+        names = _kernel_names(lambda: probe.index_put_((idx,), values))
+        self.assertFalse(any(OPT_COPY_KERNEL in n for n in names), names)
+        self.assertTrue(any(NATIVE_PUT_KERNEL in n for n in names), names)
 
     def test_copy_64bit_addressing(self):
         # self bytes > INT32_MAX forces the 64-bit offset path
@@ -257,9 +271,10 @@ class TestIndexPutOpt(TestCase):
         self._assert_native_accum(lambda: lambda: base.index_put_((idx,), val, accumulate=True))
 
     def test_miss_broadcast_value(self):
-        # broadcast value 展开后 contiguous，sort 路径的 sorted 优化可命中
+        # broadcast value 展开后 contiguous，sort 路径的 sorted 优化可命中；
+        # 全覆盖索引避开密度门槛（self_rows > num_indices 回落）
         base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
-        idx = torch.arange(256, device=self.device)
+        idx = torch.arange(512, device=self.device)
         val = torch.randn(1, 256, device=self.device, dtype=torch.bfloat16)
         names = _kernel_names(lambda: base.index_put_((idx,), val, accumulate=True))
         self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
@@ -312,14 +327,15 @@ class TestIndexPutOpt(TestCase):
         self.assertTrue(any(NATIVE_PUT_KERNEL in n for n in names), names)
 
     def test_copy_negative_index(self):
-        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
-        idx = torch.tensor([-1, -512, 5], device=self.device)
+        # rows=16 <= 8*n=24，避开稀疏门槛；负索引回绕与 CPU 独立参考逐位一致
+        base = torch.randn(16, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.tensor([-1, -16, 5], device=self.device)
         val = torch.randn(3, 256, device=self.device, dtype=torch.bfloat16)
         got = base.clone()
         got.index_put_((idx,), val)
-        ref = base.clone()
-        ref[idx] = val
-        self.assertEqual(got, ref, atol=0, rtol=0)
+        ref = base.cpu().clone()
+        ref[idx.cpu()] = val.cpu()
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
         probe = base.clone()
         names = _kernel_names(lambda: probe.index_put_((idx,), val))
         self.assertTrue(any(OPT_COPY_KERNEL in n for n in names), names)
@@ -398,6 +414,85 @@ class TestIndexPutOpt(TestCase):
         got = base.clone()
         got.index_put_((idx,), val, accumulate=True)
         self.assertEqual(got, ref, atol=0, rtol=0)
+
+    def test_narrow_row_native_bitwise(self):
+        # 宽度 <= warp_size(32) 时 native small_stride 对重复贡献 fp32 累加后
+        # 只舍入一次；pair/sorted 逐重复舍入会逐位分叉，必须回落 native
+        code = (
+            "import torch\n"
+            "torch.manual_seed(11)\n"
+            "out={}\n"
+            "for w in (8,16,24,32):\n"
+            "    b=torch.randn(512,w,device='cuda',dtype=torch.bfloat16)\n"
+            "    i=torch.randint(0,512,(2048,),device='cuda')\n"
+            "    v=torch.randn(2048,w,device='cuda',dtype=torch.bfloat16)\n"
+            "    o=b.clone();o.index_put_((i,),v,accumulate=True)\n"
+            "    out[w]=(b.cpu(),i.cpu(),v.cpu(),o.cpu())\n"
+            "torch.save(out,'/tmp/ppu_narrow_ref.pt')\n"
+            "print('REF_OK')\n"
+        )
+        env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
+                             capture_output=True, text=True, timeout=600)
+        self.assertIn("REF_OK", out.stdout, out.stderr[-2000:])
+        refs = torch.load("/tmp/ppu_narrow_ref.pt", weights_only=True)
+        for w, (b, i, v, o) in refs.items():
+            base, idx, val = b.to(self.device), i.to(self.device), v.to(self.device)
+            got = base.clone()
+            got.index_put_((idx,), val, accumulate=True)
+            self.assertEqual(got, o.to(self.device), atol=0, rtol=0, msg=f"width={w}")
+            probe = base.clone()
+            names = _kernel_names(
+                lambda: probe.index_put_((idx,), val, accumulate=True))
+            self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
+            self.assertFalse(any(OPT_SORTED_KERNEL in n for n in names), names)
+            self.assertTrue(any(NATIVE_ACCUM_KERNEL in n for n in names), names)
+
+    def test_copy_sparse_falls_back(self):
+        # 稀疏更新（self_rows > 8*rows）：dup 筛查需 memset 4B/行，应回落 native
+        base = torch.randn(4096, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.tensor([3, 100], device=self.device)
+        val = torch.randn(2, 256, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val)
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu(),), val.cpu())
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        probe = base.clone()
+        names = _kernel_names(lambda: probe.index_put_((idx,), val))
+        self.assertFalse(any(OPT_COPY_KERNEL in n for n in names), names)
+        self.assertTrue(any(NATIVE_PUT_KERNEL in n for n in names), names)
+
+    def test_copy_cuda_graph_capture(self):
+        # capture 中 dup 筛查的 flag 回读是非法 host 同步，必须回落 native；
+        # capture 成功且 replay 结果与 CPU 参考逐位一致
+        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.randperm(512, device=self.device)[:256]
+        val = torch.randn(256, 256, device=self.device, dtype=torch.bfloat16)
+        static_base = base.clone()
+        s = torch.cuda.Stream()
+        s.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(s):
+            static_base.index_put_((idx,), val)  # warmup
+        torch.cuda.current_stream().wait_stream(s)
+        static_base.copy_(base)
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            static_base.index_put_((idx,), val)
+        g.replay()
+        torch.cuda.synchronize()
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu(),), val.cpu())
+        self.assertEqual(static_base.cpu(), ref, atol=0, rtol=0)
+
+    def test_sorted_dtype_mismatch_clean_error(self):
+        # 上游 _index_put_impl_ 不检查 self/value dtype；native 靠 data_ptr<scalar_t>
+        # 干净报错，sorted 钩子强转指针会静默写坏，必须回落让 native 报错
+        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.randint(0, 512, (2048,), device=self.device)
+        val = torch.randn(2048, 256, device=self.device, dtype=torch.float32)
+        with self.assertRaises(RuntimeError):
+            base.index_put_((idx,), val, accumulate=True)
 
     def test_disable_env_switch(self):
         code = (
