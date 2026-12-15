@@ -12,7 +12,7 @@ ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/si
 ARG SAIL_PACKAGES="\
     triton==3.8.0+v0.1.0.sail2.2.0 \
     torch==2.14.1+v0.1.0.sail2.2.2 \
-    torchvision==0.29.0+v0.1.0.sail2.2.2"
+    torchvision==0.29.1+v0.1.0.sail2.2.2"
 
 ARG PCCL_VERSION=2.2.3
 ARG PCCL_HGGCRT=hggcrt3
@@ -133,7 +133,7 @@ RUN python3 -m pip install --no-cache-dir \
         "setuptools==77.0.3" \
         "six==1.16.0" \
         "sortedcontainers==2.4.0" \
-        "SoundFile==0.10.3.post1" \
+        "SoundFile==0.14.0" \
         "sympy==1.14.0" \
         "tbb==2021.1.1" \
         "threadpoolctl==3.1.0" \
