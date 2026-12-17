@@ -1587,13 +1587,14 @@ class HasDecompTest(TestCase):
             op for op in all_aten_overloads() if self._can_appear_in_trace(op)
         }
         # FlexFlash operators are only registered in some build configurations.
-        allow_list.update(
-            op for op in overloads_wanting_decomp
-            if op.name() in {
-                "aten::_scaled_dot_product_flex_flash_attention",
-                "aten::_scaled_dot_product_flex_flash_attention_backward",
-            }
-        )
+        if getattr(torch.version, "ppu", None):
+            allow_list.update(
+                op for op in overloads_wanting_decomp
+                if op.name() in {
+                    "aten::_scaled_dot_product_flex_flash_attention",
+                    "aten::_scaled_dot_product_flex_flash_attention_backward",
+                }
+            )
         ops_missing_decomp = overloads_wanting_decomp - decomposition_table.keys()
         ops_missing_decomp -= allow_list
         self.assertExpected(

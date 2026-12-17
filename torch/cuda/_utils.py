@@ -252,10 +252,15 @@ def _get_nvrtc_library() -> ctypes.CDLL:
         nvrtc_libs = [
             f"nvrtc64_{major_version}0_0.dll",
         ]
-    else:
+    elif getattr(torch.version, "ppu", None):
         nvrtc_libs = [
             "libnvrtc.so",
             f"libnvrtc.so.{major_version}",
+        ]
+    else:
+        nvrtc_libs = [
+            f"libnvrtc.so.{major_version}",
+            "libnvrtc.so",  # Fallback to unversioned
         ]
     for lib_name in nvrtc_libs:
         try:
@@ -372,10 +377,19 @@ def _nvrtc_compile(
     # Helper: check NVRTC errors
     def check_nvrtc(result: int) -> None:
         if result != NVRTC_SUCCESS:
-            libnvrtc.nvrtcGetErrorString.argtypes = [ctypes.c_int]
-            libnvrtc.nvrtcGetErrorString.restype = ctypes.c_char_p
-            err_str = libnvrtc.nvrtcGetErrorString(result)
-            error_message = err_str.decode() if err_str else "Unknown CUDA error"
+            if getattr(torch.version, "ppu", None):
+                libnvrtc.nvrtcGetErrorString.argtypes = [ctypes.c_int]
+                libnvrtc.nvrtcGetErrorString.restype = ctypes.c_char_p
+                err_str = libnvrtc.nvrtcGetErrorString(result)
+                error_message = err_str.decode() if err_str else "Unknown CUDA error"
+            else:
+                err_str = ctypes.c_char_p()
+                libnvrtc.nvrtcGetErrorString(result, ctypes.byref(err_str))
+                error_message = (
+                    err_str.value.decode()
+                    if err_str.value is not None
+                    else "Unknown CUDA error"
+                )
             raise RuntimeError(f"CUDA error: {error_message}")
 
     # Convert source to bytes

@@ -10876,6 +10876,7 @@ class TestCompileKernel(TestCase):
                     patch.object(_utils, "_is_sail_mode", return_value=False),
                     patch.object(_utils, "_get_gpu_rtc_compatible_flags", return_value=[]),
                     patch.object(torch.version, "hip", None),
+                    patch.object(torch.version, "ppu", "test", create=True),
                     patch("torch.utils.cpp_extension.include_paths", return_value=[]),
                     self.assertRaisesRegex(RuntimeError, f"CUDA error: {message}"),
                 ):

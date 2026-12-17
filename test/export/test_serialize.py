@@ -2222,6 +2222,7 @@ class TestSaveLoad(TestCase):
         data = {"key": torch.tensor([1, 2, 3])}
         error = RuntimeError("safe load failed")
         with (
+            patch.object(torch.version, "ppu", "test", create=True),
             patch("torch.load", side_effect=[error, data]) as mocked_load,
             self.assertLogs("torch._export.serde.serialize", level="WARNING") as logs,
         ):

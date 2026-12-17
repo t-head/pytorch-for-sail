@@ -381,8 +381,8 @@ with profile(activities=[ProfilerActivity.CUDA]):
                     else:
                         excluded_events = {"cudaDeviceSynchronize"}
                     if event["name"] not in excluded_events:
-                        self.assertTrue("External id" in event["args"], repr(event))
-                        self.assertTrue(event["args"]["External id"] > 0, repr(event))
+                        self.assertTrue("External id" in event["args"])
+                        self.assertTrue(event["args"]["External id"] > 0)
 
         def validate_json(prof, disable_external_correlation):
             with TemporaryFileName(mode="w+") as fname:
@@ -2987,15 +2987,14 @@ if KinetoStepTracker.current_step() != initial_step + 2 * niters:
         print(events)
         has_memcpy = any("Memcpy" in e.name for e in events)
         self.assertTrue(has_memcpy, "Expected GPU_MEMCPY events")
-        if getattr(torch.version, "ppu", None) or getattr(torch.version, "sail", None):
-            runtime_prefix = "hggc"
+        if getattr(torch.version, "ppu", None) or getattr(torch.version, "sail", None) is not None:
+            has_runtime = any(
+                e.device_type == DeviceType.CPU and e.name.startswith("hggc")
+                for e in events
+            )
         else:
-            runtime_prefix = "cuda"
-        has_runtime = any(
-            e.device_type == DeviceType.CPU and e.name.startswith(runtime_prefix)
-            for e in events
-        )
-        self.assertTrue(has_runtime, f"Expected {runtime_prefix} CUDA_RUNTIME events")
+            has_runtime = any("cuda" in e.name for e in events)
+        self.assertTrue(has_runtime, "Expected CUDA_RUNTIME events")
         has_overhead = any("Lazy Function Loading" in e.name for e in events)
         self.assertFalse(has_overhead)
 
