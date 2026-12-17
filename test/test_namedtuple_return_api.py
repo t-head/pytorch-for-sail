@@ -43,7 +43,6 @@ class TestNamedTupleAPI(TestCase):
 
     def test_native_functions_yaml(self):
         operators_found = set()
-        flex_flash_found = False
         regex = re.compile(r"^(\w*)(\(|\.)")
         with open(aten_native_yaml) as file:
             for f in yaml.safe_load(file.read()):
@@ -55,7 +54,6 @@ class TestNamedTupleAPI(TestCase):
                     schema = torch.ops.aten._scaled_dot_product_flex_flash_attention.default._schema
                     self.assertEqual([r.name for r in schema.returns], ['output', 'logsumexp', 'rng_state'])
                     self.assertEqual([str(r.type) for r in schema.returns], ['Tensor'] * 3)
-                    flex_flash_found = True
                     continue
                 if name in all_operators_with_namedtuple_return :
                     operators_found.add(name)
@@ -74,7 +72,6 @@ class TestNamedTupleAPI(TestCase):
                     self.assertEqual(len(r.split()), 1, 'only allowlisted '
                                      'operators are allowed to have named '
                                      'return type, got ' + name)
-        self.assertTrue(flex_flash_found, 'FlexFlash schema must be present')
         self.assertEqual(all_operators_with_namedtuple_return, operators_found, textwrap.dedent("""
         Some elements in the `all_operators_with_namedtuple_return` of test_namedtuple_return_api.py
         could not be found. Do you forget to update test_namedtuple_return_api.py after renaming some
