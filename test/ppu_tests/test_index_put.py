@@ -682,6 +682,119 @@ class TestIndexPutOpt(TestCase):
                              capture_output=True, text=True, timeout=600)
         self.assertIn("DISABLE_OK", out.stdout, out.stderr[-2000:])
 
+    # ---------- coverage supplements: warn-only determinism, single index, non-default device, unique pair ----------
+    def test_warn_only_deterministic(self):
+        # warn-only 模式：pair/copy 准入均回落；非累积 value.numel()>1 被上游
+        # 路由到 sort 路径，sorted 接管且与 DISABLE 子进程逐位一致
+        code = (
+            "import torch\n"
+            "torch.manual_seed(23)\n"
+            "b=torch.randn(512,256,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.randint(0,512,(2048,),device='cuda')\n"
+            "v=torch.randn(2048,256,device='cuda',dtype=torch.bfloat16)\n"
+            "torch.use_deterministic_algorithms(True,warn_only=True)\n"
+            "o=b.clone();o.index_put_((i,),v,accumulate=True)\n"
+            "p=b.clone();p.index_put_((i,),v)\n"
+            "torch.save((o.cpu(),p.cpu()),'/tmp/ppu_warnonly_ref.pt')\n"
+            "print('REF_OK')\n"
+        )
+        env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
+                             capture_output=True, text=True, timeout=600)
+        self.assertIn("REF_OK", out.stdout, out.stderr[-2000:])
+        ref_acc, ref_copy = torch.load("/tmp/ppu_warnonly_ref.pt", weights_only=True)
+        torch.manual_seed(23)
+        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.randint(0, 512, (2048,), device=self.device)
+        val = torch.randn(2048, 256, device=self.device, dtype=torch.bfloat16)
+        torch.use_deterministic_algorithms(True, warn_only=True)
+        try:
+            got = base.clone()
+            got.index_put_((idx,), val, accumulate=True)
+            self.assertEqual(got.cpu(), ref_acc, atol=0, rtol=0)
+            names = _kernel_names(lambda: base.clone().index_put_(
+                (idx,), val, accumulate=True))
+            self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
+            self.assertTrue(any(OPT_SORTED_KERNEL in n for n in names), names)
+            got2 = base.clone()
+            got2.index_put_((idx,), val)
+            self.assertEqual(got2.cpu(), ref_copy, atol=0, rtol=0)
+            names2 = _kernel_names(lambda: base.clone().index_put_((idx,), val))
+            self.assertFalse(any(OPT_COPY_KERNEL in n for n in names2), names2)
+            self.assertTrue(any(OPT_SORTED_KERNEL in n for n in names2), names2)
+        finally:
+            torch.use_deterministic_algorithms(False)
+
+    def test_copy_single_index(self):
+        # n=1：TensorIterator 合并 size-1 的 rows 维 -> iter.ndim()==1，copy
+        # 准入（要求 ndim==2）不满足，回落 native（单行更新 native 本就极快，
+        # 属正确行为）；数值与 CPU 参考逐位一致，负索引回绕正确
+        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.tensor([-1], device=self.device)
+        val = torch.randn(1, 256, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val)
+        ref = base.cpu().clone()
+        ref[idx.cpu()] = val.cpu()
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        probe = base.clone()
+        names = _kernel_names(lambda: probe.index_put_((idx,), val))
+        self.assertFalse(any(OPT_COPY_KERNEL in n for n in names), names)
+        self.assertTrue(any(NATIVE_PUT_KERNEL in n for n in names), names)
+
+    @unittest.skipUnless(torch.cuda.device_count() >= 2, "needs >= 2 devices")
+    def test_non_default_device(self):
+        # 钩子按张量设备取 stream/properties（异构多卡），cuda:1 上命中且数值正确；
+        # PPU profiler 只记录 current device 活动，命中探测须在 device(1) 上下文内
+        dev = "cuda:1"
+        base = torch.randn(1024, 512, device=dev, dtype=torch.bfloat16)
+        idx = torch.randperm(1024, device=dev)[:512]
+        val = torch.randn(512, 512, device=dev, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val)
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu(),), val.cpu())
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        acc = base.clone()
+        acc.index_put_((idx,), val, accumulate=True)
+        ref_acc = base.cpu().float().clone()
+        ref_acc.index_put_((idx.cpu(),), val.cpu().float(), accumulate=True)
+        self.assertEqual(acc.cpu().float(), ref_acc, atol=2e-1, rtol=2e-2)
+        with torch.cuda.device(1):
+            names = _kernel_names(lambda: base.clone().index_put_((idx,), val))
+            self.assertTrue(any(OPT_COPY_KERNEL in n for n in names), names)
+            names2 = _kernel_names(
+                lambda: base.clone().index_put_((idx,), val, accumulate=True))
+            self.assertTrue(any(OPT_ACCUM_KERNEL in n for n in names2), names2)
+
+    def test_accum_unique_bitwise(self):
+        # 唯一索引（每行至多一个贡献）时原子加顺序无关，pair 与 native 逐位一致
+        code = (
+            "import torch\n"
+            "torch.manual_seed(31)\n"
+            "b=torch.randn(2048,512,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.randperm(2048,device='cuda')\n"
+            "v=torch.randn(2048,512,device='cuda',dtype=torch.bfloat16)\n"
+            "o=b.clone();o.index_put_((i,),v,accumulate=True)\n"
+            "torch.save(o.cpu(),'/tmp/ppu_pair_unique_ref.pt')\n"
+            "print('REF_OK')\n"
+        )
+        env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
+                             capture_output=True, text=True, timeout=600)
+        self.assertIn("REF_OK", out.stdout, out.stderr[-2000:])
+        ref = torch.load("/tmp/ppu_pair_unique_ref.pt", weights_only=True)
+        torch.manual_seed(31)
+        base = torch.randn(2048, 512, device=self.device, dtype=torch.bfloat16)
+        idx = torch.randperm(2048, device=self.device)
+        val = torch.randn(2048, 512, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val, accumulate=True)
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        names = _kernel_names(
+            lambda: base.clone().index_put_((idx,), val, accumulate=True))
+        self.assertTrue(any(OPT_ACCUM_KERNEL in n for n in names), names)
+
 
 if __name__ == "__main__":
     run_tests()
