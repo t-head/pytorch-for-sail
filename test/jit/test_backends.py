@@ -7,6 +7,7 @@ import unittest
 
 import torch
 import torch._C
+import torch.utils.bundled_inputs
 from torch.jit.mobile import _load_for_lite_interpreter
 from torch.testing import FileCheck
 from torch.testing._internal.common_utils import (
@@ -789,14 +790,12 @@ class AddedAttributesTest(JitBackendTestCase):
         )
 
     def test_attribute(self):
-        input = [(torch.ones(5),)]
+        input = [(torch.ones(5), torch.ones(5))]
         pre_bundled = self.lowered_module(*input[0])
         # Attach bundled inputs which adds several attributes and functions to the model
-        self.lowered_module = (
-            torch.utils.bundled_inputs.augment_model_with_bundled_inputs(
-                lowered_module,  # noqa: F821
-                input,
-            )
+        torch.utils.bundled_inputs.augment_model_with_bundled_inputs(
+            self.lowered_module,
+            input,
         )
         post_bundled = self.lowered_module(
             *self.lowered_module.get_all_bundled_inputs()[0]

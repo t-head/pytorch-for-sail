@@ -254,7 +254,8 @@ def _get_nvrtc_library() -> ctypes.CDLL:
         ]
     else:
         nvrtc_libs = [
-            "libhgrtc.so",
+            "libnvrtc.so",
+            f"libnvrtc.so.{major_version}",
         ]
     for lib_name in nvrtc_libs:
         try:
@@ -371,13 +372,10 @@ def _nvrtc_compile(
     # Helper: check NVRTC errors
     def check_nvrtc(result: int) -> None:
         if result != NVRTC_SUCCESS:
-            err_str = ctypes.c_char_p()
-            libnvrtc.nvrtcGetErrorString(result, ctypes.byref(err_str))
-            error_message = (
-                err_str.value.decode()
-                if err_str.value is not None
-                else "Unknown CUDA error"
-            )
+            libnvrtc.nvrtcGetErrorString.argtypes = [ctypes.c_int]
+            libnvrtc.nvrtcGetErrorString.restype = ctypes.c_char_p
+            err_str = libnvrtc.nvrtcGetErrorString(result)
+            error_message = err_str.decode() if err_str else "Unknown CUDA error"
             raise RuntimeError(f"CUDA error: {error_message}")
 
     # Convert source to bytes

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import unittest
 
 import torch
 import torch.cuda
