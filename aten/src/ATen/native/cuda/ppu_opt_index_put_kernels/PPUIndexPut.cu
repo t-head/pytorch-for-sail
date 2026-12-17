@@ -104,6 +104,35 @@ __global__ void index_put_accumulate_pair_kernel(
   }
 }
 
+// O(n) duplicate screen for the accumulate pair fast path. Native accumulate
+// always sorts and reduces each destination row in a fixed order, so it is
+// bitwise reproducible run to run; pair atomics make the summation order (and
+// therefore the per-add bf16/fp16 rounding) scheduling-dependent. Any row
+// claimed twice raises the device flag and the caller keeps the deterministic
+// native sort path. The wrap must match index_put_accumulate_pair_kernel
+// (remainder, which also covers deep negative indices under unsafe=True) so the
+// screen claims exactly the rows the kernel would touch.
+template <typename index_t>
+__global__ void index_put_accumulate_dup_detect_kernel(
+    const index_t* index,
+    int64_t n,
+    int64_t self_rows,
+    int32_t* seen,
+    int32_t* flag) {
+  const int64_t stride = static_cast<int64_t>(blockDim.x) * gridDim.x;
+  for (int64_t q = static_cast<int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+       q < n; q += stride) {
+    const int64_t raw = static_cast<int64_t>(index[q]);
+    int64_t dst = raw % self_rows;
+    if (dst < 0) {
+      dst += self_rows;
+    }
+    if (atomicAdd(&seen[dst], 1) > 0) {
+      atomicExch(flag, 1);
+    }
+  }
+}
+
 // accumulate=False fast path: pure row permutation copy with 16B vector accesses.
 // Only eligible for duplicate-free indices: with duplicates the native iterator
 // path is a scheduling-dependent "one write wins" race, and this kernel's
@@ -155,6 +184,33 @@ __global__ void index_put_copy_dup_detect_kernel(
   }
 }
 
+// Shared scratch for the duplicate screens: a per-destination-row claim counter
+// plus a device flag. Returns false when the screen must not run, in which case
+// the caller has to fall back to native: during CUDA graph capture the flag
+// readback would be an illegal host sync, and an OOM must not fail an op that
+// native could run.
+static bool alloc_dup_screen(
+    int64_t self_rows,
+    c10::DeviceIndex device,
+    at::Tensor& seen,
+    at::Tensor& flag) {
+  const auto stream = at::cuda::getCurrentCUDAStream(device);
+  if (c10::cuda::captureStatusMayInitCtx(stream) !=
+      c10::cuda::CaptureStatus::None) {
+    return false;
+  }
+  try {
+    seen = at::zeros({self_rows}, at::TensorOptions()
+        .dtype(at::kInt).device(at::kCUDA, device));
+    flag = at::zeros({1}, at::TensorOptions()
+        .dtype(at::kInt).device(at::kCUDA, device));
+  } catch (const c10::OutOfMemoryError&) {
+    // Screen buffer (4B/row, <= 1/4 of self's footprint) does not fit.
+    return false;
+  }
+  return true;
+}
+
 // Returns true when the index contains duplicate destination rows (or the
 // screen could not run). On true the caller must use the native path.
 static bool index_put_copy_has_duplicates(
@@ -167,31 +223,50 @@ static bool index_put_copy_has_duplicates(
   if (n <= 1) {
     return false; // a single index cannot duplicate
   }
-  const auto stream = at::cuda::getCurrentCUDAStream(device);
-  // The flag readback below synchronizes the host, which is illegal during
-  // CUDA graph capture; fall back to the capture-safe native path instead.
-  if (c10::cuda::captureStatusMayInitCtx(stream) !=
-      c10::cuda::CaptureStatus::None) {
-    return true;
-  }
   at::Tensor seen;
   at::Tensor flag;
-  try {
-    seen = at::zeros({self_rows}, at::TensorOptions()
-        .dtype(at::kInt).device(at::kCUDA, device));
-    flag = at::zeros({1}, at::TensorOptions()
-        .dtype(at::kInt).device(at::kCUDA, device));
-  } catch (const c10::OutOfMemoryError&) {
-    // Screen buffer (4B/row, <= 1/4 of self's footprint) does not fit;
-    // fall back to native rather than fail an op native could run.
+  if (!alloc_dup_screen(self_rows, device, seen, flag)) {
     return true;
   }
+  const auto stream = at::cuda::getCurrentCUDAStream(device);
   if (index_is_int) {
     index_put_copy_dup_detect_kernel<int32_t><<<blocks, kIndexPutThreads, 0, stream>>>(
         static_cast<const int32_t*>(index_ptr), n, self_rows,
         seen.mutable_data_ptr<int32_t>(), flag.mutable_data_ptr<int32_t>());
   } else {
     index_put_copy_dup_detect_kernel<int64_t><<<blocks, kIndexPutThreads, 0, stream>>>(
+        static_cast<const int64_t*>(index_ptr), n, self_rows,
+        seen.mutable_data_ptr<int32_t>(), flag.mutable_data_ptr<int32_t>());
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return flag.cpu().item<int32_t>() != 0;
+}
+
+// Returns true when the index contains duplicate destination rows (or the
+// screen could not run). On true the caller must use the native sort path,
+// which reduces every row in sorted order and stays bitwise reproducible.
+static bool index_put_accumulate_has_duplicates(
+    const void* index_ptr,
+    int64_t n,
+    int64_t self_rows,
+    bool index_is_int,
+    int blocks,
+    c10::DeviceIndex device) {
+  if (n <= 1) {
+    return false; // a single index cannot duplicate
+  }
+  at::Tensor seen;
+  at::Tensor flag;
+  if (!alloc_dup_screen(self_rows, device, seen, flag)) {
+    return true;
+  }
+  const auto stream = at::cuda::getCurrentCUDAStream(device);
+  if (index_is_int) {
+    index_put_accumulate_dup_detect_kernel<int32_t><<<blocks, kIndexPutThreads, 0, stream>>>(
+        static_cast<const int32_t*>(index_ptr), n, self_rows,
+        seen.mutable_data_ptr<int32_t>(), flag.mutable_data_ptr<int32_t>());
+  } else {
+    index_put_accumulate_dup_detect_kernel<int64_t><<<blocks, kIndexPutThreads, 0, stream>>>(
         static_cast<const int64_t*>(index_ptr), n, self_rows,
         seen.mutable_data_ptr<int32_t>(), flag.mutable_data_ptr<int32_t>());
   }
@@ -385,6 +460,18 @@ bool try_launch_index_put_accum_opt(
       reinterpret_cast<std::uintptr_t>(self.const_data_ptr()) % sizeof(uint32_t) == 0 &&
       reinterpret_cast<std::uintptr_t>(value.const_data_ptr()) % sizeof(uint32_t) == 0;
   if (!aligned) {
+    return false;
+  }
+  // Duplicate destination rows make the pair atomics' summation order
+  // scheduling-dependent, while native accumulate reduces each row in sorted
+  // order and stays bitwise reproducible. Screen duplicates out (O(n) device
+  // pass + one flag sync) and keep the deterministic native sort path for them.
+  // The screen is O(n) in the index, so it is applied to every eligible call
+  // including sparse scatters; no density gate is used here.
+  if (index_put_accumulate_has_duplicates(
+          index.const_data_ptr(), index.numel(), self_rows,
+          index.scalar_type() == at::kInt, index_put_blocks(index.numel()),
+          self.get_device())) {
     return false;
   }
   if (!unsafe) {

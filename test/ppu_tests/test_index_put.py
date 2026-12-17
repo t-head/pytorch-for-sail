@@ -99,26 +99,30 @@ class TestIndexPutOpt(TestCase):
         self._check_accum(torch.float16, (2048, 1024), 8192, "dup", expect_opt=False)
 
     def test_accum_bf16_low_dup(self):
-        # 重复度 1.5 <= 2：成对原子加命中
-        self._check_accum(torch.bfloat16, (4096, 2048), 6144, "dup")
+        # 重复度 1.5 <= 2：密度门放行，但重复索引使原子加的求和顺序不可复现，
+        # 重复筛查必须把它挡回确定性路径（native sort / sorted 优化），数值仍正确
+        self._check_accum(torch.bfloat16, (4096, 2048), 6144, "dup", expect_opt=False)
 
     def test_accum_int32_index(self):
         self._check_accum(torch.bfloat16, (1024, 512), 4096, "dup", expect_opt=False)
-        self._check_accum(torch.bfloat16, (4096, 512), 4096, "dup",
+        # 只有唯一索引能命中 pair，int32 索引同样适用
+        self._check_accum(torch.bfloat16, (4096, 512), 4096, "full",
                           index_dtype=torch.int32)
 
     def test_accum_3d(self):
         self._check_accum(torch.bfloat16, (256, 32, 64), 1024, "dup", expect_opt=False)
-        self._check_accum(torch.bfloat16, (1024, 32, 64), 1024, "dup")
+        self._check_accum(torch.bfloat16, (1024, 32, 64), 1024, "full")
 
     def test_accum_unsafe_false_range_check(self):
         # native wrapIndexOnce 用异步 device assert（RuntimeError）且会污染
-        # CUDA context，故在子进程验证；优化路径与 native 行为一致
+        # CUDA context，故在子进程验证；优化路径与 native 行为一致。
+        # 索引取 arange(64)+1：最后一个越界（64），但 remainder 回绕后仍唯一，
+        # 因此重复筛查放行、pair 自己的 _assert_async 会被触发
         code = (
             "import torch\n"
             "b=torch.zeros(64,128,device='cuda',dtype=torch.bfloat16)\n"
-            "i=torch.tensor([0,64],device='cuda')\n"
-            "v=torch.ones(2,128,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.arange(64,device='cuda')+1\n"
+            "v=torch.ones(64,128,device='cuda',dtype=torch.bfloat16)\n"
             "try:\n"
             "    b.index_put_((i,),v,accumulate=True)\n"
             "    torch.cuda.synchronize()\n"
@@ -133,13 +137,14 @@ class TestIndexPutOpt(TestCase):
 
     def test_accum_negative_index(self):
         # native sort 路径 remainder 回绕负索引，优化路径必须一致；
-        # 无重复行，用 fp32 手工回绕累加作独立参考（逐位一致）
-        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
-        idx = torch.tensor([-1, -512, 3], device=self.device)
-        val = torch.randn(3, 256, device=self.device, dtype=torch.bfloat16)
+        # 索引唯一（每行一个贡献）才能命中 pair，用 fp32 手工回绕累加作独立参考
+        rows = 512
+        base = torch.randn(rows, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.arange(rows, device=self.device) - rows // 2
+        val = torch.randn(rows, 256, device=self.device, dtype=torch.bfloat16)
         ref = base.float()
         for j, i in enumerate(idx.tolist()):
-            ref[i % 512] += val[j].float()
+            ref[i % rows] += val[j].float()
         got = base.clone()
         got.index_put_((idx,), val, accumulate=True)
         # bf16 原子累加 vs fp32 参考存在 dtype 舍入差，按容差比对
@@ -149,17 +154,16 @@ class TestIndexPutOpt(TestCase):
         self.assertTrue(any(OPT_ACCUM_KERNEL in n for n in names), names)
 
     def test_accum_negative_index_unsafe(self):
-        # unsafe 深负索引：native wrapIndexOnce 仍做 remainder 回绕（-514 -> 510），
-        # 优化路径必须一致；用 DISABLE 子进程取 native 结果做逐位对照。
+        # unsafe 深负索引：native wrapIndexOnce 仍做 remainder 回绕（-1024..-513
+        # -> 0..511），优化路径必须一致；用 DISABLE 子进程取 native 结果做逐位对照。
         # 注意 _unsafe_index_put 是函数式 API（不改输入），须用 _index_put_impl_
-        # 显式传 unsafe=True 才走原地 unsafe 路径；索引不得撞行（重复下原子加
-        # 顺序非确定，逐位对照无意义）
+        # 显式传 unsafe=True 才走原地 unsafe 路径；索引回绕后唯一以命中 pair
         code = (
             "import torch\n"
             "torch.manual_seed(20261214)\n"
             "b=torch.randn(512,256,device='cuda',dtype=torch.bfloat16)\n"
-            "i=torch.tensor([-1,-514,7],device='cuda')\n"
-            "v=torch.randn(3,256,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.arange(512,device='cuda')-1024\n"
+            "v=torch.randn(512,256,device='cuda',dtype=torch.bfloat16)\n"
             "torch._index_put_impl_(b,(i,),v,True,True)\n"
             "torch.save(b.cpu(),'/tmp/ppu_neg_unsafe_ref.pt')\n"
         )
@@ -170,11 +174,174 @@ class TestIndexPutOpt(TestCase):
         ref = torch.load("/tmp/ppu_neg_unsafe_ref.pt", weights_only=True).to(self.device)
         torch.manual_seed(20261214)
         base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
-        idx = torch.tensor([-1, -514, 7], device=self.device)
-        val = torch.randn(3, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.arange(512, device=self.device) - 1024
+        val = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
         got = base.clone()
         torch._index_put_impl_(got, (idx,), val, True, True)
         self.assertEqual(got, ref, atol=0, rtol=0)
+        # 探针也必须走 unsafe：safe 模式会先触发 native 越界断言并污染 CUDA context
+        names = _kernel_names(
+            lambda: torch._index_put_impl_(base.clone(), (idx,), val, True, True))
+        self.assertTrue(any(OPT_ACCUM_KERNEL in n for n in names), names)
+
+    def test_accum_dup_falls_back_bitwise(self):
+        # 门限等号形态（index.numel() == 2*self_rows、均匀重复 2 次）：pair 的其余
+        # 准入条件全部满足，重复筛查必须把它挡回确定性路径，且与 native（DISABLE
+        # 子进程）逐位一致、双跑可复现
+        code = (
+            "import torch\n"
+            "torch.manual_seed(17)\n"
+            "b=torch.randn(8192,2048,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.arange(8192,device='cuda').repeat_interleave(2)\n"
+            "i=i[torch.randperm(16384,device='cuda')]\n"
+            "v=torch.randn(16384,2048,device='cuda',dtype=torch.bfloat16)\n"
+            "o=b.clone();o.index_put_((i,),v,accumulate=True)\n"
+            "torch.save(o.cpu(),'/tmp/ppu_pair_dup2_ref.pt')\n"
+            "print('REF_OK')\n"
+        )
+        env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
+                             capture_output=True, text=True, timeout=600)
+        self.assertIn("REF_OK", out.stdout, out.stderr[-2000:])
+        ref = torch.load("/tmp/ppu_pair_dup2_ref.pt", weights_only=True)
+        torch.manual_seed(17)
+        base = torch.randn(8192, 2048, device=self.device, dtype=torch.bfloat16)
+        idx = torch.arange(8192, device=self.device).repeat_interleave(2)
+        idx = idx[torch.randperm(16384, device=self.device)]
+        val = torch.randn(16384, 2048, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val, accumulate=True)
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        again = base.clone()
+        again.index_put_((idx,), val, accumulate=True)
+        self.assertEqual(got.cpu(), again.cpu(), atol=0, rtol=0)
+        names = _kernel_names(
+            lambda: base.clone().index_put_((idx,), val, accumulate=True))
+        self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
+        self.assertTrue(any(NATIVE_ACCUM_KERNEL in n or OPT_SORTED_KERNEL in n
+                            for n in names), names)
+
+    def test_accum_skew_falls_back_bitwise(self):
+        # 索引集中到少数热点行（平均重复度仍 <= 2，密度门放行）：原子争用下求和
+        # 顺序不可复现，重复筛查必须回落，结果与 native 逐位一致
+        code = (
+            "import torch\n"
+            "torch.manual_seed(19)\n"
+            "g=torch.Generator().manual_seed(19)\n"
+            "b=torch.randn(8192,2048,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.cat([torch.randint(0,4,(14745,),generator=g),"
+            "torch.randint(0,8192,(1639,),generator=g)])\n"
+            "i=i[torch.randperm(16384,generator=g)].cuda()\n"
+            "v=torch.randn(16384,2048,device='cuda',dtype=torch.bfloat16)\n"
+            "o=b.clone();o.index_put_((i,),v,accumulate=True)\n"
+            "torch.save(o.cpu(),'/tmp/ppu_pair_skew_ref.pt')\n"
+            "print('REF_OK')\n"
+        )
+        env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
+                             capture_output=True, text=True, timeout=600)
+        self.assertIn("REF_OK", out.stdout, out.stderr[-2000:])
+        ref = torch.load("/tmp/ppu_pair_skew_ref.pt", weights_only=True)
+        torch.manual_seed(19)
+        g = torch.Generator().manual_seed(19)
+        base = torch.randn(8192, 2048, device=self.device, dtype=torch.bfloat16)
+        idx = torch.cat([torch.randint(0, 4, (14745,), generator=g),
+                         torch.randint(0, 8192, (1639,), generator=g)])
+        idx = idx[torch.randperm(16384, generator=g)].to(self.device)
+        val = torch.randn(16384, 2048, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val, accumulate=True)
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        names = _kernel_names(
+            lambda: base.clone().index_put_((idx,), val, accumulate=True))
+        self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
+        self.assertTrue(any(NATIVE_ACCUM_KERNEL in n or OPT_SORTED_KERNEL in n
+                            for n in names), names)
+
+    def test_accum_dup_via_negative_wrap(self):
+        # 重复来自负索引回绕等价（i 与 i-rows 指向同一行）：筛查必须用与 pair kernel
+        # 相同的 remainder 语义，否则会漏判重复
+        code = (
+            "import torch\n"
+            "torch.manual_seed(23)\n"
+            "b=torch.randn(512,256,device='cuda',dtype=torch.bfloat16)\n"
+            "i=torch.cat([torch.arange(256,device='cuda'),"
+            "torch.arange(256,device='cuda')-512])\n"
+            "v=torch.randn(512,256,device='cuda',dtype=torch.bfloat16)\n"
+            "o=b.clone();o.index_put_((i,),v,accumulate=True)\n"
+            "torch.save(o.cpu(),'/tmp/ppu_pair_negwrap_ref.pt')\n"
+            "print('REF_OK')\n"
+        )
+        env = dict(os.environ, PYTORCH_DISABLE_PPU_INDEX_PUT_OPT="1")
+        out = subprocess.run([sys.executable, "-c", code], env=env, cwd="/tmp",
+                             capture_output=True, text=True, timeout=600)
+        self.assertIn("REF_OK", out.stdout, out.stderr[-2000:])
+        ref = torch.load("/tmp/ppu_pair_negwrap_ref.pt", weights_only=True)
+        torch.manual_seed(23)
+        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.cat([torch.arange(256, device=self.device),
+                         torch.arange(256, device=self.device) - 512])
+        val = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val, accumulate=True)
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        names = _kernel_names(
+            lambda: base.clone().index_put_((idx,), val, accumulate=True))
+        self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
+
+    def test_accum_sparse_still_hits_pair(self):
+        # 极稀疏更新（self_rows >> index.numel()）：重复筛查仍需 memset 4B/行，
+        # 实测该开销小于 native sort 路径的固定开销，故不加密度门、仍命中 pair；
+        # 唯一索引下与 CPU 参考逐位一致
+        base = torch.randn(4096, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.tensor([3, 100], device=self.device)
+        val = torch.randn(2, 256, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val, accumulate=True)
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu(),), val.cpu(), accumulate=True)
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        names = _kernel_names(
+            lambda: base.clone().index_put_((idx,), val, accumulate=True))
+        self.assertTrue(any(OPT_ACCUM_KERNEL in n for n in names), names)
+
+    def test_accum_sparse_dup_falls_back(self):
+        # 极稀疏 + 重复索引：密度门不存在，但重复筛查必须把它挡回确定性路径
+        base = torch.randn(4096, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.tensor([3, 100, 3], device=self.device)
+        val = torch.randn(3, 256, device=self.device, dtype=torch.bfloat16)
+        got = base.clone()
+        got.index_put_((idx,), val, accumulate=True)
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu(),), val.cpu(), accumulate=True)
+        self.assertEqual(got.cpu(), ref, atol=0, rtol=0)
+        names = _kernel_names(
+            lambda: base.clone().index_put_((idx,), val, accumulate=True))
+        self.assertFalse(any(OPT_ACCUM_KERNEL in n for n in names), names)
+        self.assertTrue(any(NATIVE_ACCUM_KERNEL in n or OPT_SORTED_KERNEL in n
+                            for n in names), names)
+
+    def test_accum_cuda_graph_capture(self):
+        # capture 中重复筛查的 flag 回读是非法 host 同步，必须回落 native；
+        # capture 成功且 replay 结果与 CPU 参考逐位一致
+        base = torch.randn(512, 256, device=self.device, dtype=torch.bfloat16)
+        idx = torch.randperm(512, device=self.device)[:256]
+        val = torch.randn(256, 256, device=self.device, dtype=torch.bfloat16)
+        static_base = base.clone()
+        s = torch.cuda.Stream()
+        s.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(s):
+            static_base.index_put_((idx,), val, accumulate=True)  # warmup
+        torch.cuda.current_stream().wait_stream(s)
+        static_base.copy_(base)
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            static_base.index_put_((idx,), val, accumulate=True)
+        g.replay()
+        torch.cuda.synchronize()
+        ref = base.cpu().clone()
+        ref.index_put_((idx.cpu(),), val.cpu(), accumulate=True)
+        self.assertEqual(static_base.cpu(), ref, atol=0, rtol=0)
 
     # ---------- accumulate=False: vectorized row copy ----------
     def _check_copy(self, dtype, self_shape, n_idx, index_dtype=torch.long):
