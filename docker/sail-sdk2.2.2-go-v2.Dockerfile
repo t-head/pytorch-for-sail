@@ -6,13 +6,25 @@ FROM ${BASE_IMAGE}
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG ALIYUN_PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
+ARG ALIYUN_PIP_INDEX=https://mirrors.ustc.edu.cn/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
 
 ARG SAIL_PACKAGES="\
     triton==3.7.1+v0.1.0.sail2.2.0 \
     torch==2.13.0+v0.2.0.sail2.2.2 \
     torchvision==0.28.0+v0.1.0.sail2.2.2"
+
+ARG TORCH_TARBALL=torch-2.13.0-oe-hggcrt3-ubuntu2404-py312-pccl-v2.2.3.tar.gz
+ARG TORCH_URL=https://art-pub.eng.t-head.cn/artifactory/ptgai-package/daily/PYPI/sail/torch/2.13.0/2.13.0%2Bv0.2.0.ppu2.2.2/torch-2.13.0-oe-hggcrt3-ubuntu2404-py312-pccl-v2.2.3.tar.gz
+ARG TORCH_SHA256=cec6e49828a3298036a3f2334f3c60a4f229fb9563f1e2519911a9b8f686732c
+ARG TORCH_WHEEL=torch-2.13.0-cp312-cp312-linux_x86_64.whl
+ARG TORCHVISION_TARBALL=torchvision-0.28.0-oe-hggcrt3-pytorch2.13.0-ubuntu2404-py312-pccl-v2.2.3.tar.gz
+ARG TORCHVISION_URL=https://art-pub.eng.t-head.cn/artifactory/ptgai-package/daily/PYPI/sail/torchvision/0.28.0/0.28.0%2Be6e55d4.ppu2.2.2/torchvision-0.28.0-oe-hggcrt3-pytorch2.13.0-ubuntu2404-py312-pccl-v2.2.3.tar.gz
+ARG TORCHVISION_SHA256=8dd7f9a5090e400d496e2c18707729ddf62d999b055136df4e06246e9b0a9a9e
+ARG TORCHVISION_WHEEL=torchvision-0.28.0-cp312-cp312-linux_x86_64.whl
+ARG TRITON_WHEEL=triton-3.7.1+hggcrt3ubuntu2404oe-cp312-cp312-linux_x86_64.whl
+ARG TRITON_URL=https://download.t-head.cn/artifactory/pypi_generic/triton/3.7.1+v0.1.0.sail2.2.0/triton-3.7.1+hggcrt3ubuntu2404oe-cp312-cp312-linux_x86_64.whl
+ARG TRITON_SHA256=d9f1ae1661cd99fbd77362a67528f4c60617ff01f910446d5a80f20865026718
 
 ARG PCCL_VERSION=2.2.3
 ARG PCCL_HGGCRT=hggcrt3
@@ -40,7 +52,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && git config --global --add safe.directory '*'
 ENV PATH="/root/.cargo/bin:${PATH}"
-RUN curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
+RUN export RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static \
+        RUSTUP_UPDATE_ROOT=https://mirrors.ustc.edu.cn/rust-static/rustup \
+    && curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --no-modify-path --profile minimal \
     && rustc --version && cargo --version
 
@@ -178,16 +192,29 @@ RUN python3 -m pip install --no-cache-dir \
         "zipp==4.1.0"
 
 RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
-    && for spec in ${SAIL_PACKAGES}; do \
-        echo "==> Installing ${spec}" \
-        && HGGCRT_VERSION=${PCCL_HGGCRT} python3 -m pip install \
-            --no-cache-dir \
-            --no-deps \
-            --no-build-isolation \
-            --index-url ${SAIL_PIP_INDEX} \
-            "${spec}" \
-        || exit 1; \
-    done \
+    && mkdir -p /tmp/sail-wheels/torch /tmp/sail-wheels/torchvision \
+    && curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 \
+        -o "/tmp/sail-wheels/torch/${TORCH_TARBALL}" "${TORCH_URL}" \
+    && printf '%s  %s\n' "${TORCH_SHA256}" "/tmp/sail-wheels/torch/${TORCH_TARBALL}" | sha256sum -c - \
+    && curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 \
+        -o "/tmp/sail-wheels/torchvision/${TORCHVISION_TARBALL}" "${TORCHVISION_URL}" \
+    && printf '%s  %s\n' "${TORCHVISION_SHA256}" "/tmp/sail-wheels/torchvision/${TORCHVISION_TARBALL}" | sha256sum -c - \
+    && curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 \
+        -o "/tmp/sail-wheels/${TRITON_WHEEL}" "${TRITON_URL}" \
+    && printf '%s  %s\n' "${TRITON_SHA256}" "/tmp/sail-wheels/${TRITON_WHEEL}" | sha256sum -c - \
+    && python3 -I -c 'import sys, tarfile; from pathlib import PurePosixPath; archive, wheel = sys.argv[1:]; t = tarfile.open(archive); files = [m for m in t.getmembers() if not m.isdir()]; assert len(files) == 1 and files[0].isfile() and PurePosixPath(files[0].name).parts == (wheel,), "Archive must contain only the expected wheel"; assert all(m.isfile() or (m.isdir() and m.name in (".", "./")) for m in t.getmembers()), "Unexpected archive member"' \
+        "/tmp/sail-wheels/torch/${TORCH_TARBALL}" "${TORCH_WHEEL}" \
+    && python3 -I -c 'import sys, tarfile; from pathlib import PurePosixPath; archive, wheel = sys.argv[1:]; t = tarfile.open(archive); files = [m for m in t.getmembers() if not m.isdir()]; assert len(files) == 1 and files[0].isfile() and PurePosixPath(files[0].name).parts == (wheel,), "Archive must contain only the expected wheel"; assert all(m.isfile() or (m.isdir() and m.name in (".", "./")) for m in t.getmembers()), "Unexpected archive member"' \
+        "/tmp/sail-wheels/torchvision/${TORCHVISION_TARBALL}" "${TORCHVISION_WHEEL}" \
+    && tar zxf "/tmp/sail-wheels/torch/${TORCH_TARBALL}" -C /tmp/sail-wheels/torch \
+    && tar zxf "/tmp/sail-wheels/torchvision/${TORCHVISION_TARBALL}" -C /tmp/sail-wheels/torchvision \
+    && mv "/tmp/sail-wheels/torch/${TORCH_WHEEL}" "/tmp/sail-wheels/${TORCH_WHEEL}" \
+    && mv "/tmp/sail-wheels/torchvision/${TORCHVISION_WHEEL}" "/tmp/sail-wheels/${TORCHVISION_WHEEL}" \
+    && HGGCRT_VERSION="${PCCL_HGGCRT}" python3 -m pip install --no-cache-dir --no-deps \
+        "/tmp/sail-wheels/${TRITON_WHEEL}" \
+        "/tmp/sail-wheels/${TORCH_WHEEL}" \
+        "/tmp/sail-wheels/${TORCHVISION_WHEEL}" \
+    && rm -rf /tmp/sail-wheels \
     && for spec in ${SAIL_PACKAGES}; do \
         python3 -m pip show "${spec%%==*}" | grep -E '^(Name|Version):' || exit 1; \
     done
