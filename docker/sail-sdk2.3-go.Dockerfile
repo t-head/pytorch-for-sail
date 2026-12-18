@@ -11,7 +11,7 @@ ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/si
 
 ARG SAIL_PACKAGES="\
     triton==3.7.1+v0.1.0.sail2.3 \
-    torch==2.13.0+v0.2.0.sail2.3
+    torch==2.13.0+v0.2.0.sail2.3 \
     torchvision==0.28.0+v0.1.0.sail2.3"
 
 ARG PCCL_VERSION=2.3.0
