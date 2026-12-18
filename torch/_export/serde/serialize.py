@@ -443,6 +443,7 @@ def deserialize_torch_artifact(
             "Fallback to weights_only=False succeeded. "
             "Loaded object of type %s after initial failure: %s",
             type(artifact),
+            *([e] if getattr(torch.version, "ppu", None) else []),
             exc_info=e,
         )
     if not isinstance(artifact, (tuple, dict)):

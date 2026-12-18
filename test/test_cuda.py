@@ -21,7 +21,7 @@ from collections import defaultdict
 from copy import deepcopy
 from itertools import product
 from random import randint
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import psutil
 
@@ -10858,6 +10858,36 @@ class TestCudaAutocast(TestAutocast):
 
 
 class TestCompileKernel(TestCase):
+    def test_nvrtc_create_program_error(self):
+        from torch.cuda import _utils
+
+        for error_string, message in (
+            (b"NVRTC_ERROR_INVALID_INPUT", "NVRTC_ERROR_INVALID_INPUT"),
+            (None, "Unknown CUDA error"),
+        ):
+            with self.subTest(error_string=error_string):
+                rtc = Mock(spec=[
+                    "nvrtcCreateProgram", "nvrtcGetErrorString", "nvrtcCompileProgram",
+                ])
+                rtc.nvrtcCreateProgram.return_value = 1
+                rtc.nvrtcGetErrorString.return_value = error_string
+                with (
+                    patch.object(_utils, "_get_gpu_rtc_library", return_value=rtc),
+                    patch.object(_utils, "_is_sail_mode", return_value=False),
+                    patch.object(_utils, "_get_gpu_rtc_compatible_flags", return_value=[]),
+                    patch.object(torch.version, "hip", None),
+                    patch.object(torch.version, "ppu", "test", create=True),
+                    patch("torch.utils.cpp_extension.include_paths", return_value=[]),
+                    self.assertRaisesRegex(RuntimeError, f"CUDA error: {message}"),
+                ):
+                    _utils._nvrtc_compile("", "invalid", compute_capability="80")
+
+                rtc.nvrtcCreateProgram.assert_called_once()
+                rtc.nvrtcGetErrorString.assert_called_once_with(1)
+                self.assertEqual(rtc.nvrtcGetErrorString.argtypes, [ctypes.c_int])
+                self.assertIs(rtc.nvrtcGetErrorString.restype, ctypes.c_char_p)
+                rtc.nvrtcCompileProgram.assert_not_called()
+
     @unittest.skipIf(not TEST_CUDA, "No CUDA")
     def test_compile_kernel(self):
         # Simple vector addition kernel

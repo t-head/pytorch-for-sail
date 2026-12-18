@@ -374,7 +374,9 @@ with profile(activities=[ProfilerActivity.CUDA]):
                 else:
                     if TEST_WITH_ROCM:
                         excluded_events = {"hipDeviceSynchronize"}
-                    elif getattr(torch.version, "sail", None):
+                    elif getattr(torch.version, "ppu", None) or getattr(
+                        torch.version, "sail", None
+                    ):
                         excluded_events = {"hggcDeviceSynchronize"}
                     else:
                         excluded_events = {"cudaDeviceSynchronize"}
@@ -2985,7 +2987,7 @@ if KinetoStepTracker.current_step() != initial_step + 2 * niters:
         print(events)
         has_memcpy = any("Memcpy" in e.name for e in events)
         self.assertTrue(has_memcpy, "Expected GPU_MEMCPY events")
-        if getattr(torch.version, "sail", None) is not None:
+        if getattr(torch.version, "ppu", None) or getattr(torch.version, "sail", None) is not None:
             has_runtime = any(
                 e.device_type == DeviceType.CPU and e.name.startswith("hggc")
                 for e in events

@@ -14,6 +14,7 @@ from collections import namedtuple
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
+from unittest.mock import patch
 
 from torch.testing._internal.inductor_utils import GPU_TYPE, HAS_GPU
 from torch.testing._internal.triton_utils import requires_gpu
@@ -2216,6 +2217,27 @@ class TestSaveLoad(TestCase):
 
         self.assertIsInstance(result, dict)
         self.assertTrue(torch.equal(result["key"], torch.tensor([1, 2, 3])))
+
+    def test_deserialize_torch_artifact_fallback_warning(self):
+        data = {"key": torch.tensor([1, 2, 3])}
+        error = RuntimeError("safe load failed")
+        with (
+            patch.object(torch.version, "ppu", "test", create=True),
+            patch("torch.load", side_effect=[error, data]) as mocked_load,
+            self.assertLogs("torch._export.serde.serialize", level="WARNING") as logs,
+        ):
+            result = deserialize_torch_artifact(b"artifact")
+
+        self.assertIs(result, data)
+        self.assertEqual(mocked_load.call_count, 2)
+        self.assertEqual(mocked_load.call_args_list[0].kwargs, {"weights_only": True})
+        self.assertEqual(mocked_load.call_args_list[1].kwargs, {"weights_only": False})
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        self.assertIn("Fallback to weights_only=False succeeded", message)
+        self.assertIn(str(type(data)), message)
+        self.assertIn(str(error), message)
+        self.assertIs(logs.records[0].exc_info[1], error)
 
     @unittest.skipIf(IS_WINDOWS, "Cannot modify file in windows")
     def test_save_file(self):
