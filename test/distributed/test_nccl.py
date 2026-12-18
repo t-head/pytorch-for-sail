@@ -2,6 +2,7 @@
 
 import os
 import sys
+import unittest
 from collections.abc import Callable
 from functools import wraps
 from typing import ParamSpec, TypeVar

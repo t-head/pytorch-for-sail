@@ -40,7 +40,7 @@ PyTorch-for-SAIL connects PyTorch to Zhenwu PPU with three pieces of the T-HEAD 
 | --------- | ------------ |
 | SAIL SDK | HGCC compiler and runtime for Zhenwu PPU; no CUDA runtime is required. |
 | sailify | Converts CUDA-facing source code to SAIL native interfaces. |
-| Adapted libraries | actlize, flash-attention-for-sail, xformers-for-sail, and gloo-for-sail provide PPU kernels and communication support. |
+| Adapted libraries | actlize, flash-attention-for-sail, xformers-for-sail, and gloo-for-sail provide Zhenwu PPU kernels and communication support. |
 
 Distributed training uses PCCL, the collective communication library for the SAIL stack.
 
@@ -151,7 +151,7 @@ source "$PCCL_HOME/envsetup.sh" release
 
 # SDK driver settings used by the validated build.
 export UMD_PLATFORM_TYPE=1 HGGC_DRIVER_CANDIDATE=UMD
-# Enable the PPU build, PCCL distributed training, and both SDPA backends.
+# Enable the Zhenwu PPU build, PCCL distributed training, and both SDPA backends.
 export USE_SAIL=1 USE_PCCL=1 USE_DISTRIBUTED=1
 export USE_FLASH_ATTENTION=1 USE_MEM_EFF_ATTENTION=1
 # Tell CMake where to find PCCL headers and libraries.

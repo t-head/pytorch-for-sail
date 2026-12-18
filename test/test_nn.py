@@ -10821,7 +10821,7 @@ class TestNNDeviceType(NNTestCase):
         out_ref = m(inp_ref)
         self.assertEqual(out_ref, out)
 
-    @unittest.expectedFailure
+    @xfailIf(not getattr(torch.version, 'ppu', None))
     @skipIfRocmVersionLessThan((7, 14))
     @skipMPS  # MPS has no CUDA-style grid-y launch limit
     @onlyAccelerator
@@ -10830,6 +10830,9 @@ class TestNNDeviceType(NNTestCase):
         # launch grid_y == 2**16 (larger than maximum y-dimension limit 65535)
         inp = torch.rand(1, 1, 2**15, 2**8, device=device)
         out = m(inp)
+        if getattr(torch.version, 'ppu', None):
+            self.assertEqual(out.shape, (1, 1, 2**16, 2**9))
+            self.assertEqual(out, m(inp.cpu()), atol=0, rtol=0)
 
     def _CTCLoss_gen_losses(self, device, input_length, vocab_size, target_length, reduction, use_module_form):
         batch_size = 1
