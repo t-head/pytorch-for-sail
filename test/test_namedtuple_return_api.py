@@ -49,6 +49,12 @@ class TestNamedTupleAPI(TestCase):
                 f = f['func']
                 ret = f.split('->')[1].strip()
                 name = regex.findall(f)[0][0]
+                if getattr(torch.version, 'ppu', None) and name == '_scaled_dot_product_flex_flash_attention':
+                    self.assertEqual(ret, '(Tensor output, Tensor logsumexp, Tensor rng_state)')
+                    schema = torch.ops.aten._scaled_dot_product_flex_flash_attention.default._schema
+                    self.assertEqual([r.name for r in schema.returns], ['output', 'logsumexp', 'rng_state'])
+                    self.assertEqual([str(r.type) for r in schema.returns], ['Tensor'] * 3)
+                    continue
                 if name in all_operators_with_namedtuple_return :
                     operators_found.add(name)
                     continue
