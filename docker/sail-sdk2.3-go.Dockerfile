@@ -6,7 +6,7 @@ FROM ${BASE_IMAGE}
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG ALIYUN_PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
+ARG ALIYUN_PIP_INDEX=https://mirrors.ustc.edu.cn/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
 
 ARG SAIL_PACKAGES="\
