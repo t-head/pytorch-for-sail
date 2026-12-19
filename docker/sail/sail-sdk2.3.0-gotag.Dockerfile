@@ -6,13 +6,13 @@ FROM ${BASE_IMAGE}
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-ARG ALIYUN_PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
+ARG ALIYUN_PIP_INDEX=https://mirrors.ustc.edu.cn/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
 
 ARG SAIL_PACKAGES="\
-    triton==3.8.0+v0.1.0.sail2.3 \
-    torch==2.14.1+v0.1.0.sail2.3 \
-    torchvision==0.29.1+v0.1.0.sail2.3"
+    triton==3.8.0+v0.1.0.sail2.2.0 \
+    torch==2.14.1+v0.1.0.sail2.2.2 \
+    torchvision==0.29.1+v0.1.0.sail2.2.2"
 
 ARG PCCL_VERSION=2.3.0
 ARG PCCL_HGGCRT=hggcrt3
@@ -40,10 +40,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libjpeg-dev \
         libpng-dev \
     && rm -rf /var/lib/apt/lists/*
-ENV PATH="/root/.cargo/bin:${PATH}"
+
+ENV CARGO_HOME=/usr/local/cargo \
+    RUSTUP_HOME=/usr/local/rustup
+ENV PATH="${CARGO_HOME}/bin:${PATH}"
 RUN curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
         | sh -s -- -y --no-modify-path --profile minimal \
-    && rustc --version && cargo --version
+    && for tool in "${CARGO_HOME}"/bin/*; do \
+        ln -s "${tool}" "/usr/local/bin/$(basename "${tool}")" || exit 1; \
+    done \
+    && env PATH=/usr/local/bin:/usr/bin:/bin rustc --version \
+    && env PATH=/usr/local/bin:/usr/bin:/bin cargo --version \
+    && /bin/bash -lc 'rustc --version && cargo --version'
 
 RUN set -eux; \
     if [ -n "${PCCL_URL:-}" ]; then \
