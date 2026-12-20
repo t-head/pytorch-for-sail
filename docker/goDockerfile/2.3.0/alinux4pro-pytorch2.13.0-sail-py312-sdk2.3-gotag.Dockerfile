@@ -16,7 +16,7 @@ ARG SAIL_PACKAGES="\
 
 ARG PCCL_VERSION=2.3.0
 ARG PCCL_HGGCRT=hggcrt3
-ARG PCCL_OS=ubuntu2404
+ARG PCCL_OS=afa4
 ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
 ARG PCCL_URL=https://download.t-head.cn/artifactory/ptgai-generic-release/COMM/v${PCCL_VERSION}/${PCCL_TARBALL}
 

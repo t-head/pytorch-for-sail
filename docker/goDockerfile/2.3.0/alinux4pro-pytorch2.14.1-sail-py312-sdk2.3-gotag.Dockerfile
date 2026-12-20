@@ -16,7 +16,7 @@ ARG SAIL_PACKAGES="\
 
 ARG PCCL_VERSION=2.3.0
 ARG PCCL_HGGCRT=hggcrt3
-ARG PCCL_OS=ubuntu2404
+ARG PCCL_OS=afa4
 ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
 ARG PCCL_URL=https://download.t-head.cn/artifactory/ptgai-generic-release/COMM/v${PCCL_VERSION}/${PCCL_TARBALL}
 
@@ -40,18 +40,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libjpeg-dev \
         libpng-dev \
     && rm -rf /var/lib/apt/lists/*
-
-ENV CARGO_HOME=/usr/local/cargo \
-    RUSTUP_HOME=/usr/local/rustup
-ENV PATH="${CARGO_HOME}/bin:${PATH}"
-RUN curl --proto '=https' --tlsv1.2 --retry 3 --retry-delay 2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --no-modify-path --profile minimal \
-    && for tool in "${CARGO_HOME}"/bin/*; do \
-        ln -s "${tool}" "/usr/local/bin/$(basename "${tool}")" || exit 1; \
-    done \
-    && env PATH=/usr/local/bin:/usr/bin:/bin rustc --version \
-    && env PATH=/usr/local/bin:/usr/bin:/bin cargo --version \
-    && /bin/bash -lc 'rustc --version && cargo --version'
 
 RUN set -eux; \
     if [ -n "${PCCL_URL:-}" ]; then \
