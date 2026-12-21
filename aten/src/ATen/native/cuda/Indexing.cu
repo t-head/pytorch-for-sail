@@ -3,6 +3,9 @@
 #include <ATen/native/IndexingUtils.h>
 #include <ATen/native/quantized/IndexKernel.h>
 #include <ATen/native/cuda/KernelUtils.cuh>
+#if defined(USE_PPU)
+#include <ATen/native/cuda/ppu_opt_index_put_kernels/PPUIndexPut.h>
+#endif
 
 #include <ATen/core/Tensor.h>
 #include <ATen/ceil_div.h>
@@ -674,6 +677,12 @@ void index_put_with_sort_kernel(Tensor & self, const c10::List<std::optional<Ten
   if (indices.size() > (size_t)self.dim()) {
     TORCH_CHECK_INDEX(false, "too many indices for tensor of dimension ", self.dim(), " (got ", indices.size(), ")");
   }
+#if defined(USE_PPU)
+  if (ppu_index_put_opt::try_launch_index_put_accum_opt(
+          self, indices, value, accumulate, unsafe)) {
+    return;
+  }
+#endif
   bool self_contiguous = self.is_contiguous();
   auto self_ = self_contiguous ? self : self.contiguous();
   Tensor linearIndex, src, expandedValue = value;
@@ -710,6 +719,17 @@ void index_put_with_sort_kernel(Tensor & self, const c10::List<std::optional<Ten
           linearIndex.numel()*sliceSize*nElemBefore == expandedValue.numel(),
           "number of flattened indices did not match number of elements in the value tensor: ",
           linearIndex.numel()*sliceSize*nElemBefore, " vs ", expandedValue.numel());
+
+#if defined(USE_PPU)
+      // PPU sorted-path fast path: keep the cub sort above (deterministic
+      // order) but replace indexing_backward_kernel with a vectorized
+      // block-per-row kernel that is bitwise-identical to the native one.
+      if (ppu_index_put_opt::try_launch_index_put_sorted_opt(
+              sorted_indices, orig_indices, expandedValue, src_, self,
+              num_indices, sliceSize, nElemBefore, accumulate)) {
+        return;
+      }
+#endif
 
       const int UNROLL = 4;
       const int indices_per_block = 4;

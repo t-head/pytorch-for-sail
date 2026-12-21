@@ -13,6 +13,9 @@
 #include <ATen/cuda/detail/OffsetCalculator.cuh>
 #include <ATen/native/cuda/Loops.cuh>
 #include <ATen/native/cuda/KernelUtils.cuh>
+#if defined(USE_PPU)
+#include <ATen/native/cuda/ppu_opt_index_put_kernels/PPUIndexPut.h>
+#endif
 #include <ATen/native/quantized/IndexKernel.h>
 #include <ATen/native/cuda/MemoryAccess.cuh>
 #include <ATen/native/cuda/IndexKernelUtils.h>
@@ -268,6 +271,11 @@ static void index_copy_kernel(
 
 static void index_put_kernel(TensorIterator& iter, const IntArrayRef index_size, const IntArrayRef index_stride, const bool accumulate) {
   TORCH_CHECK(!accumulate, "index_put does not support accumulate=true");
+#if defined(USE_PPU)
+  if (ppu_index_put_opt::try_launch_index_put_copy_iter(iter, index_size, index_stride)) {
+    return;
+  }
+#endif
   AT_DISPATCH_V2(
     iter.dtype(),
     "index_put",
