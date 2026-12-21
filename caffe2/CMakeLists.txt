@@ -1872,6 +1872,15 @@ if(USE_CUDA)
       ${PROJECT_SOURCE_DIR}/aten/src/ATen/native/cuda/ppu_opt_elementwise_kernels/registration.cpp)
     target_link_options(torch_cuda PRIVATE "LINKER:--wrap=__cudaRegisterFunction")
   endif()
+
+  if(USE_PPU)
+    # Sort-free paired-atomic index_put accumulate + vectorized row-copy fast
+    # paths (PR flytiger-eco/pytorch-for-sail#142 module pattern). Runtime
+    # admission is gated inside the module by PYTORCH_DISABLE_PPU_INDEX_PUT_OPT
+    # and an sm89 device check; unmatched structures fall back to native.
+    target_sources(torch_cuda PRIVATE
+      ${PROJECT_SOURCE_DIR}/aten/src/ATen/native/cuda/ppu_opt_index_put_kernels/PPUIndexPut.cu)
+  endif()
 endif()
 
 # ---[ XPU library.
