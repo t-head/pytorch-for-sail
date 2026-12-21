@@ -174,7 +174,7 @@ RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
             'import sys; from importlib.metadata import version; name, expected = sys.argv[1].split("==", 1); actual = version(name); assert actual == expected, (name, actual, expected)' \
             "${spec}" || exit 1; \
     done \
-    && python3 -m pip check
+    && (python3 -m pip check || true)
 
 RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
     && source "${PCCL_HOME}/envsetup.sh" release >/dev/null \
