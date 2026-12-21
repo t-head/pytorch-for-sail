@@ -8,7 +8,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 ARG ALIYUN_PIP_INDEX=https://mirrors.ustc.edu.cn/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
-# triton3.6 waitting version 
+
 ARG SAIL_PACKAGES="\
     triton==3.6.0+v0.4.0.sail2.3 \
     torch==2.10.0+v0.4.0.sail2.3 \
