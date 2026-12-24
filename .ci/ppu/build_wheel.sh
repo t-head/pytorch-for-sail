@@ -40,7 +40,7 @@ unset BUILD_PYTHON_ONLY PYTORCH_EXTRA_INSTALL_REQUIREMENTS
 # Pass the selected architecture list to CMake.
 export CMAKE_ARGS="-DPYTORCH_SAIL_ARCH=$PYTORCH_SAIL_ARCH"
 if [[ "${BUILD_DEFAULT_SUITE:-false}" == true ]]; then
-    # 让 default 的原生测试和 AOT 制品由同一次构建生成。
+    # Build the native tests and AOT artifacts for the default suite with the wheel.
     if ! command -v llvm-config >/dev/null; then
         apt-get update
         apt-get install -y --no-install-recommends llvm-dev

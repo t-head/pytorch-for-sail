@@ -140,7 +140,7 @@ jobs:
           device='not observed'
           if [[ "$PPU_JOB" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
             log="$PPU_LOG_DIR/$PPU_JOB/monitor.log"
-            # 只识别固定状态标记，不把任何原始日志复制到公开 Checks。
+            # Match only known status markers; never copy raw logs into public checks.
             if [[ -r "$log" ]]; then
               for state in failed passed started; do
                 if grep -Eq "^(\[worker-0\]|[0-9T:Z.+-]+) \[ppu-default\] device-check=$state sha=$SOURCE_SHA shard=$SHARD$" "$log" 2>/dev/null; then

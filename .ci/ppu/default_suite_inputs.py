@@ -1,4 +1,4 @@
-"""打包并校验 Zhenwu default 分片共用的制品。"""
+"""Package and verify the artifacts shared by the Zhenwu default shards."""
 
 import hashlib
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 TIMINGS = tuple(
     f".additional_ci_files/{name}.json" for name in ("test-times", "test-class-times")
 )
-# aten/tools/run_tests.sh 区分必需的测试二进制与按功能构建的二进制。
+# aten/tools/run_tests.sh distinguishes required test binaries from feature-gated ones.
 ATEN = (
     "basic atest scalar_test broadcast_test wrapdim_test apply_utils_test "
     "dlconvertor_test native_test scalar_tensor_test undefined_tensor_test "
