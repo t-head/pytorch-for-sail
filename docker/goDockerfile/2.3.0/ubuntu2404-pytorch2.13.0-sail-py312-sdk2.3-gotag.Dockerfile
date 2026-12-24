@@ -79,7 +79,7 @@ RUN set -eux; \
 
 ENV SAILSHMEM_PATH=/usr/local/sailSHMEM
 ENV SAILSHMEM_DIR=${SAILSHMEM_PATH} \
-    LD_LIBRARY_PATH=${SAILSHMEM_PATH}/lib:${LD_LIBRARY_PATH}
+    LD_LIBRARY_PATH=${SAILSHMEM_PATH}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}
     
 RUN python3 -m pip install --no-cache-dir \
         --index-url "${ALIYUN_PIP_INDEX}" \
