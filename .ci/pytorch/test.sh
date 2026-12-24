@@ -10,6 +10,8 @@ if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
 elif [[ "$TEST_CONFIG" != default ]]; then
   echo 'PPU_DEFAULT_SUITE requires TEST_CONFIG=default' >&2
   exit 1
+else
+  export PYTORCH_TEST_DISABLE_ARTIFACT_UPLOAD=1
 fi
 
 # Suppress ANSI color escape sequences
@@ -438,11 +440,7 @@ test_python_shard() {
 
   # modify LD_LIBRARY_PATH to ensure it has the conda env.
   # This set of tests has been shown to be buggy without it for the split-build
-  local upload_args=(--upload-artifacts-while-running)
-  if [[ "${PPU_DEFAULT_SUITE:-}" == 1 ]]; then
-    upload_args=()
-  fi
-  time python test/run_test.py --exclude-jit-executor --exclude-distributed-tests --exclude-quantization-tests $EXCLUDE_CLAUSE $INCLUDE_CLAUSE --shard "$1" "$NUM_TEST_SHARDS" --verbose $PYTHON_TEST_EXTRA_OPTION "${upload_args[@]}"
+  time python test/run_test.py --exclude-jit-executor --exclude-distributed-tests --exclude-quantization-tests $EXCLUDE_CLAUSE $INCLUDE_CLAUSE --shard "$1" "$NUM_TEST_SHARDS" --verbose $PYTHON_TEST_EXTRA_OPTION --upload-artifacts-while-running
 
   assert_git_not_dirty
 }

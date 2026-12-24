@@ -133,7 +133,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           RESULT: ${{ steps.ppu.outputs.job_status }}
           PPU_OUTCOME: ${{ steps.ppu.outcome }}
-          SHARD_CANCELLED: ${{ cancelled() }}
+          SHARD_CANCELLED: ${{ job.status == 'cancelled' }}
           PPU_JOB: ${{ steps.ppu.outputs.job_name }}
         shell: bash
         run: |
