@@ -39,6 +39,15 @@ unset SAILIFY_INJECT_COMPAT_INCLUDE SAILIFY_IN_PLACE PYTHONPATH CMAKE_ARGS
 unset BUILD_PYTHON_ONLY PYTORCH_EXTRA_INSTALL_REQUIREMENTS
 # Pass the selected architecture list to CMake.
 export CMAKE_ARGS="-DPYTORCH_SAIL_ARCH=$PYTORCH_SAIL_ARCH"
+if [[ "${BUILD_DEFAULT_SUITE:-false}" == true ]]; then
+    # 让 default 的原生测试和 AOT 制品由同一次构建生成。
+    if ! command -v llvm-config >/dev/null; then
+        apt-get update
+        apt-get install -y --no-install-recommends llvm-dev
+    fi
+    export BUILD_TEST=1
+    CMAKE_ARGS+=" -DINSTALL_TEST=ON -DUSE_LLVM=$(llvm-config --cmakedir)"
+fi
 
 # Use a fresh conversion/build directory to avoid stale CMake cache settings.
 BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pytorch-sail-wheel.XXXXXX")"
@@ -65,6 +74,10 @@ mkdir -p "$WHEELHOUSE"
 # --no-cache-dir disables the pip cache; it does not clear CMake's build cache.
 python3 -m pip wheel . -v --no-build-isolation --no-deps --no-cache-dir \
   --wheel-dir "$WHEELHOUSE"
+
+if [[ "${BUILD_DEFAULT_SUITE:-false}" == true ]]; then
+    bash "$REPO_ROOT/.ci/ppu/default_suite.sh" build
+fi
 
 # Return to the checkout and clear temporary import overrides.
 cd "$REPO_ROOT"

@@ -56,6 +56,10 @@ on:
         description: Upload the whl artifact
         type: boolean
         default: true
+      upload-default-suite:
+        description: Build and upload the Zhenwu Linux CUDA default test inputs
+        type: boolean
+        default: false
       timeout-minutes:
         description: "Job timeout; a cold build takes about 4~5h"
         type: number
@@ -67,6 +71,9 @@ on:
       artifact-name:
         description: "whl artifact name (still computed when upload-wheel=false, but not actually uploaded)"
         value: ${{ jobs.build.outputs.artifact-name }}
+      default-suite-artifact:
+        description: Artifact containing the default test bundle and source manifest
+        value: ${{ jobs.build.outputs.default-suite-artifact }}
       ccache-key:
         description: Cache key written by this run
         value: ${{ jobs.build.outputs.ccache-key }}
@@ -86,6 +93,7 @@ jobs:
     outputs:
       wheel-name: ${{ steps.collect.outputs.wheel-name }}
       artifact-name: ${{ steps.collect.outputs.artifact-name }}
+      default-suite-artifact: ${{ steps.collect.outputs.default-suite-artifact }}
       ccache-key: ${{ steps.cache-meta.outputs.key }}
       ccache-hit-rate: ${{ steps.ccache-stats.outputs.hit-rate }}
     env:
@@ -94,6 +102,7 @@ jobs:
       MAX_JOBS: ${{ inputs.max-jobs }}
       CCACHE_MAXSIZE: ${{ inputs.ccache-maxsize }}
       SDK_INSTALL_DIR: /usr/local
+      BUILD_DEFAULT_SUITE: ${{ inputs.upload-default-suite }}
       PIP_INDEX_URL: ""
       REPO_DIR_IN_CONTAINER: /pytorch
 
@@ -125,6 +134,7 @@ jobs:
           ref: ${{ inputs.source-ref || github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Wait before retry (checkout 1)
         if: steps.checkout.outcome == 'failure'
@@ -137,6 +147,7 @@ jobs:
           ref: ${{ inputs.source-ref || github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Record source baseline commit
         id: source-commit
@@ -285,6 +296,7 @@ jobs:
             -e PIP_INDEX_URL \
             -e CCACHE_DIR=/root/.cache/ccache \
             -e CCACHE_MAXSIZE \
+            -e BUILD_DEFAULT_SUITE \
             --security-opt seccomp=unconfined \
             --cap-add=SYS_PTRACE \
             -v "${GITHUB_WORKSPACE}:${REPO_DIR_IN_CONTAINER}" \
@@ -405,6 +417,7 @@ jobs:
           CCACHE_HIT_RATE: ${{ steps.ccache-stats.outputs.hit-rate }}
           CACHE_BRANCH: ${{ inputs.cache-branch || github.event.pull_request.base.ref || github.ref_name }}
           SAVE_CCACHE: ${{ inputs.save-ccache }}
+          BUILD_DEFAULT_SUITE: ${{ inputs.upload-default-suite }}
         run: |
           # The container writes dist/ as root; the runner user needs read access to glob / upload the artifact;
           # chown must happen before the glob, otherwise an unreadable dist/ yields an empty result
@@ -427,6 +440,9 @@ jobs:
           env_slug=$(printf '%s' "${BUILD_ENVIRONMENT}" | tr -c '[:alnum:]._-' '-')
           echo "wheel-name=${wheel_name}" >> "$GITHUB_OUTPUT"
           echo "artifact-name=ppu-wheel-${env_slug}-${SOURCE_COMMIT}" >> "$GITHUB_OUTPUT"
+          if [[ "$BUILD_DEFAULT_SUITE" == true ]]; then
+            echo "default-suite-artifact=ppu-default-suite-${env_slug}-$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
 
           {
             echo "### Zhenwu PPU build artifacts"
@@ -446,6 +462,18 @@ jobs:
         with:
           name: ${{ steps.collect.outputs.artifact-name }}
           path: dist/torch-*.whl
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+      - name: Upload default suite inputs
+        if: ${{ inputs.upload-default-suite }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.collect.outputs.default-suite-artifact }}
+          path: |
+            dist/default-suite/manifest.json
+            dist/default-suite/test-inputs.tar.gz
           if-no-files-found: error
           retention-days: 14
           overwrite: true

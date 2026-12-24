@@ -42,14 +42,18 @@ declare -f -t trap_add
 function assert_git_not_dirty() {
     # TODO: we should add an option to `build_amd.py` that reverts the repo to
     #       an unmodified state.
-    if [[ "$BUILD_ENVIRONMENT" != *rocm* ]] && [[ "$BUILD_ENVIRONMENT" != *xla* ]] && [[ "$BUILD_ENVIRONMENT" != *xpu* ]] ; then
+    local git_status
+    if [[ "${PPU_DEFAULT_SUITE:-}" == 1 ]]; then
+        # Pod 保留 Git 元数据，但其 Git 配置已由调度器移除。仅检查被跟踪的源码。
+        git_status=$(git -c safe.directory="$PWD" status --porcelain --untracked-files=no --ignore-submodules=all)
+    elif [[ "$BUILD_ENVIRONMENT" != *rocm* ]] && [[ "$BUILD_ENVIRONMENT" != *xla* ]] && [[ "$BUILD_ENVIRONMENT" != *xpu* ]] ; then
         git_status=$(git status --porcelain | grep -v '?? third_party' || true)
-        if [[ $git_status ]]; then
-            echo "Build left local git repository checkout dirty"
-            echo "git status --porcelain:"
-            echo "${git_status}"
-            exit 1
-        fi
+    fi
+    if [[ $git_status ]]; then
+        echo "Build left local git repository checkout dirty"
+        echo "git status --porcelain:"
+        echo "${git_status}"
+        exit 1
     fi
 }
 
@@ -179,6 +183,10 @@ function install_torchtext() {
 }
 
 function install_torchvision() {
+  if [[ "${PPU_DEFAULT_SUITE:-}" == 1 ]]; then
+    # PPU runner 已安装并执行过 torchvision 算子探针，不再构建 NVIDIA 版本。
+    return
+  fi
   local orig_preload
   local commit
   commit=$(get_pinned_commit vision)

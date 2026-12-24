@@ -3,7 +3,10 @@
 # Common setup for all Jenkins scripts
 # shellcheck source=./common_utils.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common_utils.sh"
-set -ex -o pipefail
+set -e -o pipefail
+if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+  set -x
+fi
 
 # Source ROCm environment variables (paths may vary between tarball/wheel installs)
 if [[ "${BUILD_ENVIRONMENT}" == *rocm* ]] && [[ -f /etc/rocm_env.sh ]]; then
