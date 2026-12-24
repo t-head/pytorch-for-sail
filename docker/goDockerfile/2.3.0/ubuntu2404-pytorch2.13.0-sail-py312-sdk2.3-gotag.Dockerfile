@@ -19,6 +19,8 @@ ARG PCCL_HGGCRT=hggcrt3
 ARG PCCL_OS=ubuntu2404
 ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
 ARG PCCL_URL=https://download.t-head.cn/artifactory/ptgai-generic-release/COMM/v${PCCL_VERSION}/${PCCL_TARBALL}
+ARG SAILSHMEM_TARBALL=sailSHMEM_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
+ARG SAILSHMEM_URL=https://download.t-head.cn/artifactory/ptgai-generic-release/COMM/v${PCCL_VERSION}/${SAILSHMEM_TARBALL}
 
 LABEL org.opencontainers.image.title="PyTorch-for-SAIL SDK v2.3 runtime" \
       org.opencontainers.image.description="PyTorch-for-SAIL 2.13.0 with triton and PCCL ${PCCL_VERSION} (SAIL / hggcrt3)"
@@ -69,6 +71,16 @@ RUN set -eux; \
     test -e "${PCCL_LIB_DIR}/libpccl.so"; \
     ls -l "${PCCL_LIB_DIR}"/libpccl.so*
 
+RUN set -eux; \
+    tarball="/tmp/${SAILSHMEM_TARBALL}"; \
+    curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o "${tarball}" "${SAILSHMEM_URL}"; \
+    tar zxf "${tarball}" -C /usr/local; \
+    rm -f "${tarball}"
+
+ENV SAILSHMEM_PATH=/usr/local/sailSHMEM
+ENV SAILSHMEM_DIR=${SAILSHMEM_PATH} \
+    LD_LIBRARY_PATH=${SAILSHMEM_PATH}/lib:${LD_LIBRARY_PATH}
+    
 RUN python3 -m pip install --no-cache-dir \
         --index-url "${ALIYUN_PIP_INDEX}" \
         "absl-py==2.1.0" \
