@@ -3,5 +3,5 @@
 # eco-replace: PPU_BASE_SDK to use gotag.sailbr2.3
 # eco-replace: torch==2.13.0+v0.2.0.gotag.sailbr2.3, gotag commit==6ce8db9e3dce3cf3b6509acf462c6adfc85a25f6
 # eco-replace: torchvision==0.28.0+v0.1.0.gotag.sailbr2.3
-# eco-replace: triton==3.7.1+v0.1.0.gotag.sailbr2.3
+# eco-replace: triton==3.7.1+v0.1.0.gotag.sailbr2.3, latest_commit branch==release/3.7.x
 # eco-replace: COMM to use gotag.sailbr2.3
