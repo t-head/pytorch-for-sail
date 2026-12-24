@@ -43,7 +43,7 @@ function assert_git_not_dirty() {
     # TODO: we should add an option to `build_amd.py` that reverts the repo to
     #       an unmodified state.
     local git_status
-    if [[ "${PPU_DEFAULT_SUITE:-}" == 1 ]]; then
+    if [[ "${PPU_COMMUNITY_SUITE:-}" == 1 ]]; then
         # The scheduler stages Git metadata without its configuration. Check only tracked source files.
         git_status=$(git -c safe.directory="$PWD" status --porcelain --untracked-files=no --ignore-submodules=all)
     elif [[ "$BUILD_ENVIRONMENT" != *rocm* ]] && [[ "$BUILD_ENVIRONMENT" != *xla* ]] && [[ "$BUILD_ENVIRONMENT" != *xpu* ]] ; then
@@ -183,7 +183,7 @@ function install_torchtext() {
 }
 
 function install_torchvision() {
-  if [[ "${PPU_DEFAULT_SUITE:-}" == 1 ]]; then
+  if [[ "${PPU_COMMUNITY_SUITE:-}" == 1 ]]; then
     # The PPU runner already installed and probed torchvision; skip the NVIDIA build.
     return
   fi

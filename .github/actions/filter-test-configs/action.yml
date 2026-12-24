@@ -24,8 +24,14 @@ inputs:
     type: string
     required: false
     default: ""
+  repo-local:
+    description: Apply PR controls without upstream CI job and issue policy.
+    default: 'false'
 
 outputs:
+  test-options:
+    description: JSON test flags for repository-local workflows.
+    value: ${{ steps.filter.outputs.test-options }}
   test-matrix:
     description: The filtered test configs matrix.
     value: ${{ steps.filter.outputs.test-matrix }}
@@ -134,6 +140,9 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         SCHEDULE: ${{ github.event.schedule }}
         HEAD_BRANCH: ${{ steps.parse-ref.outputs.branch }}
+        TEST_MATRIX: ${{ inputs.test-matrix }}
+        SELECTED_TEST_CONFIGS: ${{ inputs.selected-test-configs }}
+        REPO_LOCAL: ${{ inputs.repo-local }}
       id: filter
       run: |
         echo "Workflow: ${GITHUB_WORKFLOW}"
@@ -141,11 +150,16 @@ runs:
 
         # Use relative path here as this could be checked out anywhere, not necessarily
         # in runner workspace
+        args=()
+        if [[ "$REPO_LOCAL" == true ]]; then
+          args+=(--repo-local)
+        fi
         uv run --no-project --with requests==2.27.1 --with pyyaml==6.0.2 python "${GITHUB_ACTION_PATH}/../../scripts/filter_test_configs.py" \
+          "${args[@]}" \
           --workflow "${GITHUB_WORKFLOW}" \
           --job-name "${JOB_NAME}" \
-          --test-matrix "${{ inputs.test-matrix }}" \
-          --selected-test-configs "${{ inputs.selected-test-configs }}" \
+          --test-matrix "${TEST_MATRIX}" \
+          --selected-test-configs "${SELECTED_TEST_CONFIGS}" \
           --pr-number "${PR_NUMBER}" \
           --tag "${TAG}" \
           --event-name "${EVENT_NAME}" \
@@ -154,9 +168,11 @@ runs:
 
     - name: Print the filtered test matrix
       shell: bash
+      env:
+        FILTERED_TEST_MATRIX: ${{ steps.filter.outputs.test-matrix }}
       run: |
         echo "Filtered matrix:"
-        echo "${{ steps.filter.outputs.test-matrix }}"
+        echo "$FILTERED_TEST_MATRIX"
 
         echo
         echo "Is the current job unstable? ${{ steps.filter.outputs.is-unstable }}"

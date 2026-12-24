@@ -5,12 +5,13 @@
 # need to set it yourself.
 
 set -e -o pipefail
-if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
   set -x
-elif [[ "$TEST_CONFIG" != default ]]; then
-  echo 'PPU_DEFAULT_SUITE requires TEST_CONFIG=default' >&2
-  exit 1
 else
+  case "$TEST_CONFIG" in
+    default|inductor|distributed) ;;
+    *) echo 'Unsupported PPU community test configuration' >&2; exit 1 ;;
+  esac
   export PYTORCH_TEST_DISABLE_ARTIFACT_UPLOAD=1
 fi
 
@@ -27,7 +28,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/torch_trace.sh"
 # Only change workspace permissions if passwordless sudo is available
 # (e.g. ROCm and s390x CI jobs lack it, and changing permissions
 # can leave the workspace in a bad state for cancelled jobs)
-if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]] && sudo -n true 2>/dev/null && [[ -d /var/lib/jenkins/workspace ]]; then
+if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]] && sudo -n true 2>/dev/null && [[ -d /var/lib/jenkins/workspace ]]; then
   # Workaround for dind-rootless userid mapping (https://github.com/pytorch/ci-infra/issues/96)
   WORKSPACE_ORIGINAL_OWNER_ID=$(stat -c '%u' "/var/lib/jenkins/workspace")
   cleanup_workspace() {
@@ -45,7 +46,7 @@ fi
 
 
 # Patch numba to avoid CUDA-13 crash, see https://github.com/pytorch/pytorch/issues/162878
-if [[ "$BUILD_ENVIRONMENT" == *cuda* && "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+if [[ "$BUILD_ENVIRONMENT" == *cuda* && "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
   NUMBA_CUDA_DIR=$(python -c "import os;import numba.cuda; print(os.path.dirname(numba.cuda.__file__))" 2>/dev/null || true)
   if [ -n "$NUMBA_CUDA_DIR" ]; then
     NUMBA_PATCH="$(dirname "$(realpath "${BASH_SOURCE[0]}")")/numba-cuda-13.patch"
@@ -65,7 +66,7 @@ if [[ "$BUILD_ENVIRONMENT" == *py3.10-gcc11 ]]; then
   pip uninstall -y dill 2>/dev/null || true
 fi
 
-if [[ "${PPU_DEFAULT_SUITE:-}" == 1 ]]; then
+if [[ "${PPU_COMMUNITY_SUITE:-}" == 1 ]]; then
   TORCH_INSTALL_DIR="${PPU_SUITE_TORCH_DIR:?}"
 else
   echo "Environment variables:"
@@ -149,7 +150,7 @@ if [[ "$BUILD_ENVIRONMENT" == *clang9* || "$BUILD_ENVIRONMENT" == *xpu* ]]; then
   export VALGRIND=OFF
 fi
 
-if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
   detect_cuda_arch
 fi
 
@@ -191,7 +192,7 @@ if [[ -n $TESTS_TO_EXCLUDE ]]; then
   EXCLUDE_CLAUSE="--exclude $TESTS_TO_EXCLUDE"
 fi
 
-if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
   echo "Environment variables"
   env
 fi
@@ -229,7 +230,7 @@ if [[ -d "${HF_CACHE}" && "$TEST_CONFIG" != "onnx" ]]; then
   export HF_HOME="${HF_CACHE}"
 fi
 
-if [[ "$TEST_CONFIG" == 'default' && "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+if [[ "$TEST_CONFIG" == 'default' && "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
   if [[ "$BUILD_ENVIRONMENT" == *rocm* ]]; then
     export HIP_VISIBLE_DEVICES=0
   else
@@ -1512,7 +1513,7 @@ test_aten() {
   # NB: the ATen test binaries don't have RPATH set, so it's necessary to
   # put the dynamic libraries somewhere were the dynamic linker can find them.
   # This is a bit of a hack.
-  if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+  if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
     ${SUDO} ln -sf "$TORCH_LIB_DIR"/libc10* "$TEST_BASE_DIR"
     ${SUDO} ln -sf "$TORCH_LIB_DIR"/libcaffe2* "$TEST_BASE_DIR"
     ${SUDO} ln -sf "$TORCH_LIB_DIR"/libmkldnn* "$TEST_BASE_DIR"
@@ -1552,7 +1553,7 @@ test_libtorch() {
   # the libtorch tests instead.
   if [[ "$TEST_CONFIG" != "slow" ]]; then
     echo "Testing libtorch"
-    if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+    if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
       ln -sf "$TORCH_LIB_DIR"/libbackend_with_compiler.so "$TORCH_BIN_DIR"
       ln -sf "$TORCH_LIB_DIR"/libjitbackend_test.so "$TORCH_BIN_DIR"
       ln -sf "$TORCH_LIB_DIR"/libcaffe2_nvrtc.so "$TORCH_BIN_DIR"
@@ -1662,7 +1663,7 @@ test_xpu_bin(){
 
 test_aot_compilation() {
   echo "Testing Ahead of Time compilation"
-  if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+  if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
     ln -sf "$TORCH_LIB_DIR"/libc10* "$TORCH_BIN_DIR"
     ln -sf "$TORCH_LIB_DIR"/libtorch* "$TORCH_BIN_DIR"
   fi
@@ -1721,7 +1722,7 @@ test_distributed() {
     python test/run_test.py -i test_linalg.py -k test_matmul_offline_mgpu_tunable --verbose
 
     if [[ "$BUILD_ENVIRONMENT" == *cuda* ]]; then
-      MPIEXEC=$(command -v mpiexec)
+      MPIEXEC=$(command -v mpiexec) || [[ "${PPU_COMMUNITY_SUITE:-}" == 1 ]]
       if [[ -n "$MPIEXEC" ]]; then
         # NB: mpiexec only works directly with the C++ test binary here
         MPICMD="${MPIEXEC} -np 2 $TORCH_BIN_DIR/ProcessGroupMPITest"
@@ -1740,7 +1741,7 @@ test_distributed_single_gpu() {
   # `distributed` config to run on the cheaper 1-GPU `default` CUDA runner (see
   # the `multigpu` marker in test/conftest.py). Sharded with the rest of the
   # `default` config's Python tests.
-  if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+  if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
     install_torchcomms
     install_spmd_types
   fi
@@ -2375,8 +2376,10 @@ elif [[ "${BUILD_ENVIRONMENT}" == *libtorch* ]]; then
   # TODO: run some C++ tests
   echo "no-op at the moment"
 elif [[ "$TEST_CONFIG" == distributed ]]; then
-  install_torchcomms
-  install_spmd_types
+  if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
+    install_torchcomms
+    install_spmd_types
+  fi
   # On CUDA and ROCm the single-process (single-GPU) distributed tests are hived
   # off to the `default` config's 1-GPU runner (see below), so this multi-GPU box
   # only runs the process-spawning ones. Elsewhere (e.g. CPU pull) there is no

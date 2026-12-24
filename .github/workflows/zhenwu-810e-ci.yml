@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - 'v2.*'
+      - '!v2.14.1'
     paths:
       - 'test/**'
       - '.ci/pytorch/**'
@@ -32,9 +33,15 @@ on:
       - '.github/workflows/zhenwu-810e-ci.yml'
       - '.github/workflows/_zhenwu_build.yml'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      wheel-artifact:
+        description: Wheel artifact to reuse from the calling run
+        type: string
+        required: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: zhenwu-810e-ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions:
@@ -53,124 +60,23 @@ env:
 jobs:
   build:
     if: >-
-      github.event_name != 'pull_request' ||
-      (github.repository == 't-head/pytorch-for-sail' &&
-       github.event.pull_request.head.repo.full_name == github.repository &&
-       github.event.pull_request.base.repo.full_name == github.repository)
+      !inputs.wheel-artifact &&
+      (github.event_name != 'pull_request' ||
+       (github.base_ref != 'v2.14.1' && github.repository == 't-head/pytorch-for-sail' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.base.repo.full_name == github.repository))
     uses: ./.github/workflows/_zhenwu_build.yml
     with:
       board: "810"
       upload-wheel: true
-      upload-default-suite: ${{ github.event_name == 'pull_request' && github.base_ref == 'v2.14.1' }}
-
-  linux-cuda-default-on-ppu:
-    name: linux-cuda-default-on-ppu (${{ matrix.shard }}/14)
-    needs: build
-    if: >-
-      github.event_name == 'pull_request' && github.base_ref == 'v2.14.1' &&
-      github.repository == 't-head/pytorch-for-sail' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.repo.full_name == github.repository
-    runs-on: k8s-runner-group-cpu-thead
-    container:
-      image: ghcr.io/actions/actions-runner:latest
-    timeout-minutes: 450
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        shard: [1, 2]
-    env:
-      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
-      WHEEL_DIR_REL: dist/ppu-default-wheel
-      SUITE_DIR_REL: dist/ppu-default-inputs
-      PPU_LOG_DIR: /tmp/zhenwu-default-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          submodules: recursive
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build.outputs.artifact-name }}
-          path: ${{ env.WHEEL_DIR_REL }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build.outputs.default-suite-artifact }}
-          path: ${{ env.SUITE_DIR_REL }}
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Verify checkout and inputs before scheduling
-        run: bash .ci/ppu/default_suite.sh verify
-      - name: Run community default shard on Zhenwu 810E
-        id: ppu
-        uses: t-head/ci-infra/cluster-run@ba98a604774ac1d5c5bcbf69fcb5694fd91f3d51
-        with:
-          nnodes: 0
-          nproc_per_node: 1
-          node_selector: ${{ env.NODE_SELECTOR }}
-          image: ${{ env.IMAGE }}
-          namespace: ${{ env.NAMESPACE }}
-          source_dir: ${{ env.SOURCE_DIR }}
-          timeout_minutes: 60
-          execution_timeout_minutes: 360
-          log_dir: ${{ env.PPU_LOG_DIR }}
-          command: |
-            set -e
-            cd '${{ env.SOURCE_DIR }}'
-            SOURCE_SHA='${{ env.SOURCE_SHA }}' \
-            SHARD_NUMBER='${{ matrix.shard }}' \
-            WHEEL_DIR_REL='${{ env.WHEEL_DIR_REL }}' \
-            SUITE_DIR_REL='${{ env.SUITE_DIR_REL }}' \
-            PIP_INDEX='${{ env.PIP_INDEX }}' \
-            TRITON_VERSION='${{ env.TRITON_VERSION }}' \
-            exec bash .ci/ppu/default_suite.sh test
-      - name: Summarize shard result
-        if: always()
-        env:
-          SHARD: ${{ matrix.shard }}
-          RESULT: ${{ steps.ppu.outputs.job_status }}
-          PPU_OUTCOME: ${{ steps.ppu.outcome }}
-          SHARD_CANCELLED: ${{ job.status == 'cancelled' }}
-          PPU_JOB: ${{ steps.ppu.outputs.job_name }}
-        shell: bash
-        run: |
-          device='not observed'
-          if [[ "$PPU_JOB" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
-            log="$PPU_LOG_DIR/$PPU_JOB/monitor.log"
-            # Match only known status markers; never copy raw logs into public checks.
-            if [[ -r "$log" ]]; then
-              for state in failed passed started; do
-                if grep -Eq "^(\[worker-0\]|[0-9T:Z.+-]+) \[ppu-default\] device-check=$state sha=$SOURCE_SHA shard=$SHARD$" "$log" 2>/dev/null; then
-                  device="$state"
-                  break
-                fi
-              done
-            fi
-          fi
-          case "$RESULT" in
-            succeeded|failed|timeout|cancelled) ;;
-            *) RESULT='not run' ;;
-          esac
-          if [[ "$SHARD_CANCELLED" == true ]]; then
-            RESULT=cancelled
-          elif [[ "$RESULT" == succeeded ]]; then
-            if [[ "$PPU_OUTCOME" != success || "$device" != passed ]]; then
-              RESULT=failed
-            fi
-          fi
-          printf 'Suite: `Linux CUDA default` (Zhenwu 810E)\n\nSHA: `%s`\n\nShard: `%s/14`\n\nDevice self-check: `%s`\n\nPPU job: `%s`\n' \
-            "$SOURCE_SHA" "$SHARD" "$device" "$RESULT" >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$SHARD_CANCELLED" != true && "$PPU_OUTCOME" == success && "$RESULT" != succeeded ]]; then
-            exit 1
-          fi
 
   smoke:
     name: zhenwu-smoke-test
     needs: build
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    if: >-
+      !cancelled() &&
+      (inputs.wheel-artifact || needs.build.result == 'success') &&
+      (github.event_name == 'pull_request' || github.event_name == 'push')
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -201,7 +107,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.artifact-name }}
+          name: ${{ inputs.wheel-artifact || needs.build.outputs.artifact-name }}
           path: ${{ env.WHEEL_DIR_REL }}
 
       - name: Clean up before retry (1)
@@ -218,7 +124,7 @@ jobs:
         if: steps.download-wheel.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.artifact-name }}
+          name: ${{ inputs.wheel-artifact || needs.build.outputs.artifact-name }}
           path: ${{ env.WHEEL_DIR_REL }}
 
       - name: Verify whl is in place
@@ -269,7 +175,10 @@ jobs:
   perf:
     name: zhenwu-perf-test
     needs: build
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+    if: >-
+      !cancelled() &&
+      (inputs.wheel-artifact || needs.build.result == 'success') &&
+      (github.event_name == 'pull_request' || github.event_name == 'push')
     runs-on: k8s-runner-group-cpu-thead
     container:
       image: ghcr.io/actions/actions-runner:latest
@@ -300,7 +209,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.artifact-name }}
+          name: ${{ inputs.wheel-artifact || needs.build.outputs.artifact-name }}
           path: ${{ env.WHEEL_DIR_REL }}
 
       - name: Clean up before retry (1)
@@ -315,7 +224,7 @@ jobs:
         if: steps.download-wheel.outcome == 'failure'
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.artifact-name }}
+          name: ${{ inputs.wheel-artifact || needs.build.outputs.artifact-name }}
           path: ${{ env.WHEEL_DIR_REL }}
 
       - name: Verify whl is in place

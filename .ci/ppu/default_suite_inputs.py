@@ -1,7 +1,8 @@
-"""Package and verify the artifacts shared by the Zhenwu default shards."""
+"""Package and verify the artifacts shared by the Zhenwu CI shards."""
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -45,6 +46,13 @@ REQUIRED_WHEEL = {f"torch/bin/{name}" for name in TORCH_BIN} | {
     "torch/lib/libjitbackend_test.so",
     "torch/lib/libtorchbind_test.so",
 }
+DISTRIBUTED_WHEEL = {
+    f"torch/bin/{name}"
+    for name in (
+        "FileStoreTest", "HashStoreTest", "TCPStoreTest", "ProcessGroupGlooTest",
+        "ProcessGroupNCCLTest", "ProcessGroupNCCLErrorsTest", "test_cpp_rpc",
+    )
+}
 REQUIRED = (
     set(TIMINGS)
     | {f"build/bin/{name}" for name in ATEN}
@@ -70,8 +78,11 @@ def wheel_in(wheel_dir):
     wheel = wheels[0]
     with zipfile.ZipFile(wheel) as archive:
         files = {info.filename for info in archive.infolist() if info.file_size}
-    if REQUIRED_WHEEL - files:
-        raise ValueError(f"missing wheel inputs: {', '.join(sorted(REQUIRED_WHEEL - files))}")
+    required = REQUIRED_WHEEL
+    if os.getenv("BUILD_DISTRIBUTED_SUITE") == "true" or os.getenv("TEST_CONFIG") == "distributed":
+        required = required | DISTRIBUTED_WHEEL
+    if missing := required - files:
+        raise ValueError(f"missing wheel inputs: {', '.join(sorted(missing))}")
     return wheel
 
 

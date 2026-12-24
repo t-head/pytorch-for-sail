@@ -57,9 +57,13 @@ on:
         type: boolean
         default: true
       upload-default-suite:
-        description: Build and upload the Zhenwu Linux CUDA default test inputs
+        description: Build and upload the Zhenwu CI test inputs when the filtered matrix is nonempty
         type: boolean
         default: false
+      test-matrix:
+        description: Candidate JSON matrix for the Zhenwu CI suites
+        type: string
+        default: '{"include":[]}'
       timeout-minutes:
         description: "Job timeout; a cold build takes about 4~5h"
         type: number
@@ -74,6 +78,18 @@ on:
       default-suite-artifact:
         description: Artifact containing the default test bundle and source manifest
         value: ${{ jobs.build.outputs.default-suite-artifact }}
+      source-sha:
+        description: Full SHA of the source checkout used to build the artifacts
+        value: ${{ jobs.build.outputs.source-sha }}
+      docker-image:
+        description: Zhenwu PPU image used for building
+        value: ${{ jobs.build.outputs.docker-image }}
+      test-matrix:
+        description: Filtered JSON matrix for downstream testing
+        value: ${{ jobs.build.outputs.test-matrix }}
+      test-options:
+        description: JSON test flags derived from PR labels and body
+        value: ${{ jobs.build.outputs.test-options }}
       ccache-key:
         description: Cache key written by this run
         value: ${{ jobs.build.outputs.ccache-key }}
@@ -94,6 +110,10 @@ jobs:
       wheel-name: ${{ steps.collect.outputs.wheel-name }}
       artifact-name: ${{ steps.collect.outputs.artifact-name }}
       default-suite-artifact: ${{ steps.collect.outputs.default-suite-artifact }}
+      source-sha: ${{ steps.source-commit.outputs.sha }}
+      docker-image: ${{ inputs.docker-image }}
+      test-matrix: ${{ steps.select-tests.outputs.test-matrix || '{"include":[]}' }}
+      test-options: ${{ steps.select-tests.outputs.test-options || '{}' }}
       ccache-key: ${{ steps.cache-meta.outputs.key }}
       ccache-hit-rate: ${{ steps.ccache-stats.outputs.hit-rate }}
     env:
@@ -102,7 +122,6 @@ jobs:
       MAX_JOBS: ${{ inputs.max-jobs }}
       CCACHE_MAXSIZE: ${{ inputs.ccache-maxsize }}
       SDK_INSTALL_DIR: /usr/local
-      BUILD_DEFAULT_SUITE: ${{ inputs.upload-default-suite }}
       PIP_INDEX_URL: ""
       REPO_DIR_IN_CONTAINER: /pytorch
 
@@ -149,12 +168,23 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Select test configurations
+        id: select-tests
+        if: ${{ inputs.upload-wheel && inputs.upload-default-suite }}
+        uses: ./.github/actions/filter-test-configs
+        with:
+          github-token: ${{ github.token }}
+          job-name: Zhenwu 810E / build
+          test-matrix: ${{ inputs.test-matrix }}
+          repo-local: 'true'
+
       - name: Record source baseline commit
         id: source-commit
         run: |
           # Use the actually checked-out HEAD so the artifact name maps one-to-one to the built source
           COMMIT=$(git rev-parse --short=7 HEAD)
           echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "[source] baseline commit=${COMMIT}"
 
       - name: Resolve ccache key
@@ -278,6 +308,9 @@ jobs:
 
       - name: Start build container
         id: container
+        env:
+          BUILD_DEFAULT_SUITE: ${{ steps.select-tests.outputs.is-test-matrix-empty == 'False' }}
+          BUILD_DISTRIBUTED_SUITE: ${{ contains(fromJSON(steps.select-tests.outputs.test-matrix || '{"include":[]}').include.*.config, 'distributed') }}
         run: |
           # The cache directory must exist first: actions/cache does not create it on a restore miss,
           # and docker -v auto-creates a missing host path owned by root, which makes uploading harder later
@@ -297,6 +330,7 @@ jobs:
             -e CCACHE_DIR=/root/.cache/ccache \
             -e CCACHE_MAXSIZE \
             -e BUILD_DEFAULT_SUITE \
+            -e BUILD_DISTRIBUTED_SUITE \
             --security-opt seccomp=unconfined \
             --cap-add=SYS_PTRACE \
             -v "${GITHUB_WORKSPACE}:${REPO_DIR_IN_CONTAINER}" \
@@ -329,8 +363,14 @@ jobs:
       - name: Build Zhenwu PPU torch wheel
         id: build
         env:
+          BOARD: ${{ inputs.board }}
           CONTAINER_NAME: ${{ steps.container.outputs.container-name }}
         run: |
+          arch_args=()
+          if [[ "$BOARD" == 810 ]]; then
+            arch_args=(--env PYTORCH_SAIL_ARCH=ppu_10)
+          fi
+
           # Sample memory usage in the background (host and container share physical memory) so we can inspect it after an OOM kill
           mem_log="${RUNNER_TEMP}/mem-samples.log"
           ( while true; do
@@ -343,7 +383,7 @@ jobs:
           trap "kill ${sampler_pid} 2>/dev/null || true" EXIT
 
           set +e
-          docker exec -t "${CONTAINER_NAME}" bash .ci/ppu/build_wheel.sh
+          docker exec -t "${arch_args[@]}" "${CONTAINER_NAME}" bash .ci/ppu/build_wheel.sh
           rc=$?
           set -e
 
@@ -417,7 +457,8 @@ jobs:
           CCACHE_HIT_RATE: ${{ steps.ccache-stats.outputs.hit-rate }}
           CACHE_BRANCH: ${{ inputs.cache-branch || github.event.pull_request.base.ref || github.ref_name }}
           SAVE_CCACHE: ${{ inputs.save-ccache }}
-          BUILD_DEFAULT_SUITE: ${{ inputs.upload-default-suite }}
+          BUILD_DEFAULT_SUITE: ${{ steps.select-tests.outputs.is-test-matrix-empty == 'False' }}
+          SOURCE_SHA: ${{ steps.source-commit.outputs.sha }}
         run: |
           # The container writes dist/ as root; the runner user needs read access to glob / upload the artifact;
           # chown must happen before the glob, otherwise an unreadable dist/ yields an empty result
@@ -441,7 +482,7 @@ jobs:
           echo "wheel-name=${wheel_name}" >> "$GITHUB_OUTPUT"
           echo "artifact-name=ppu-wheel-${env_slug}-${SOURCE_COMMIT}" >> "$GITHUB_OUTPUT"
           if [[ "$BUILD_DEFAULT_SUITE" == true ]]; then
-            echo "default-suite-artifact=ppu-default-suite-${env_slug}-$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo "default-suite-artifact=ppu-default-suite-${env_slug}-${SOURCE_SHA}" >> "$GITHUB_OUTPUT"
           fi
 
           {
@@ -467,7 +508,7 @@ jobs:
           overwrite: true
 
       - name: Upload default suite inputs
-        if: ${{ inputs.upload-default-suite }}
+        if: steps.select-tests.outputs.is-test-matrix-empty == 'False'
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.collect.outputs.default-suite-artifact }}

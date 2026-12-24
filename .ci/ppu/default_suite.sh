@@ -74,7 +74,7 @@ Path(sys.argv[1]).write_text("\n".join(selected) + "\n")
 PY
     bash .ci/ppu/install_test_deps.sh
     python -m pip install -r "$requirements" cmake==3.31.10 build setuptools wheel requests
-    if [[ "$SHARD_NUMBER" == 1 ]] && ! command -v valgrind >/dev/null; then
+    if [[ "$TEST_CONFIG" == default && "$SHARD_NUMBER" == 1 ]] && ! command -v valgrind >/dev/null; then
         apt-get update
         apt-get install -y --no-install-recommends valgrind
     fi
@@ -125,7 +125,7 @@ PY
 
 check_device() (
     cd /tmp
-    python - "$1" <<'PY'
+    python - "$1" "$PPU_CARDS" "$TEST_CONFIG" <<'PY'
 import json
 import sys
 from importlib.metadata import distribution
@@ -139,17 +139,94 @@ assert origin.get("archive_info", {}).get("hashes", {}).get("sha256") == sys.arg
 assert Path(torch.__file__).resolve() == Path(wheel.locate_file("torch/__init__.py")).resolve(), "wrong torch import"
 # This branch builds native SAIL, which uses torch.version.sail; torch.version.ppu identifies CUDA-compatible builds.
 assert getattr(torch.version, "sail", None) or getattr(torch.version, "ppu", None), "not a PPU wheel"
-assert torch.cuda.is_available() and torch.cuda.device_count() == 1, "expected one visible PPU"
-x = torch.tensor([1., 2.], device="cuda:0")
-y = x + x
-assert y.device == torch.device("cuda:0"), "operation did not return a PPU tensor"
-torch.cuda.synchronize()
-assert y.tolist() == [2., 4.], "PPU tensor operation returned an unexpected result"
+cards = int(sys.argv[2])
+assert torch.cuda.is_available() and torch.cuda.device_count() == cards, f"expected {cards} visible PPU devices"
+for index in range(cards):
+    device = torch.device("cuda", index)
+    x = torch.tensor([1., 2.], device=device)
+    y = x + x
+    assert y.device == device, "operation did not return a PPU tensor"
+    torch.cuda.synchronize(device)
+    assert y.tolist() == [2., 4.], "PPU tensor operation returned an unexpected result"
+
+if sys.argv[3] == "inductor":
+    from torch._inductor.utils import run_and_get_code
+
+    @torch.compile(backend="inductor", fullgraph=True)
+    def compiled(x):
+        return x + x
+
+    y, sources = run_and_get_code(compiled, x)
+    torch.cuda.synchronize(x.device)
+    assert y.device == x.device and y.tolist() == [2., 4.]
+    assert any("async_compile.triton(" in source for source in sources), "Inductor did not generate a Triton kernel"
+    print("[ppu-ci] Inductor Triton kernel generated and executed on PPU")
 PY
 )
 
+check_collective() (
+    cd /tmp
+    cat > "$1/pccl_preflight.py" <<'PY'
+import os
+from datetime import timedelta
+
+import torch
+import torch.distributed as dist
+
+rank = int(os.environ["LOCAL_RANK"])
+torch.cuda.set_device(rank)
+dist.init_process_group("nccl", timeout=timedelta(seconds=60))
+try:
+    assert dist.get_world_size() == 2 and dist.get_rank() == rank
+    value = torch.tensor([rank + 1], device=torch.device("cuda", rank))
+    dist.all_reduce(value)
+    torch.cuda.synchronize()
+    assert value.item() == 3, "two-rank PCCL all_reduce returned an unexpected result"
+    print(f"[ppu-ci] PCCL all_reduce passed on rank {rank}, device {torch.cuda.current_device()}")
+finally:
+    dist.destroy_process_group()
+PY
+    timeout 180 python -m torch.distributed.run --standalone --nnodes=1 --nproc-per-node=2 "$1/pccl_preflight.py"
+)
+
+prepare_td() {
+    if [[ "${NO_TD:-}" == 1 ]]; then
+        echo '[ppu-ci] TD disabled by PR test options; running unpruned candidates'
+    elif [[ -n "${TD_DIR_REL:-}" ]] && python3 - "$ROOT/$TD_DIR_REL" "$SOURCE_SHA" <<'PY'
+import json
+import math
+import sys
+from pathlib import Path
+
+from tools.testing.target_determination.heuristics.interface import TestPrioritizations
+
+root = Path(sys.argv[1])
+try:
+    if (root / "td-source-sha.txt").read_text().strip() != sys.argv[2]:
+        sys.exit(1)
+    data = json.loads((root / "td_results.json").read_text())
+    scores = [score for _, score in data["_test_scores"]]
+    if not all(type(score) in (int, float) and math.isfinite(score) for score in scores):
+        sys.exit(1)
+    if not any(score != 0 for score in scores):
+        sys.exit(1)
+    results = TestPrioritizations.from_json(data)
+    results.validate()
+except (AssertionError, AttributeError, KeyError, OSError, OverflowError, TypeError, ValueError):
+    sys.exit(1)
+PY
+    then
+        cp "$ROOT/$TD_DIR_REL/td_results.json" .additional_ci_files/td_results.json
+        export NO_TD=0
+        echo '[ppu-ci] validated TD results available to the community test runner'
+        return
+    else
+        echo '[ppu-ci] TD results missing or invalid; running unpruned candidates'
+    fi
+    export NO_TD=1
+}
+
 run_shard() {
-    [[ "${SHARD_NUMBER:-}" =~ ^([1-9]|1[0-4])$ ]] || fail 'expected a shard between 1 and 14'
     local scratch expected_wheel
     scratch=$(mktemp -d)
     expected_wheel=$(python3 "$INPUTS" extract "$SOURCE_SHA" "$WHEEL_DIR" "$SUITE_DIR" "$scratch")
@@ -158,10 +235,12 @@ run_shard() {
     mv "$scratch/build" "$scratch/.additional_ci_files" "$ROOT/"
 
     unset PYTHONPATH PYTHONOPTIMIZE TESTS_TO_INCLUDE TESTS_TO_EXCLUDE INCLUDE_CLAUSE EXCLUDE_CLAUSE
-    unset PYTHON_TEST_EXTRA_OPTION IN_WHEEL_TEST CONTINUE_THROUGH_ERROR PYTORCH_TEST_RERUN_DISABLED_TESTS
+    unset PYTHON_TEST_EXTRA_OPTION IN_WHEEL_TEST PYTORCH_TEST_RERUN_DISABLED_TESTS REENABLED_ISSUES
+    unset RANK LOCAL_RANK WORLD_SIZE MASTER_ADDR MASTER_PORT
     # Preserve upstream CI test behavior without passing reporting job IDs or credentials.
     unset JOB_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
-    export AWS_EC2_METADATA_DISABLED=true CI=true NO_TD=1 PYTHONUNBUFFERED=1
+    export AWS_EC2_METADATA_DISABLED=true CI=true PYTHONUNBUFFERED=1
+    prepare_td
     export SDK_INSTALL_DIR="${SDK_INSTALL_DIR:-/usr/local}"
     export PPU_SDK="$SDK_INSTALL_DIR/PPU_SDK"
     source .ci/ppu/sdk_env.sh
@@ -179,20 +258,26 @@ run_shard() {
     export PIP_CONSTRAINT="$scratch/constraints.txt"
     bash .ci/ppu/install_triton.sh
 
-    printf '[ppu-default] device-check=started sha=%s shard=%s\n' "$SOURCE_SHA" "$SHARD_NUMBER"
-    if check_device "$expected_wheel"; then
-        printf '[ppu-default] device-check=passed sha=%s shard=%s\n' "$SOURCE_SHA" "$SHARD_NUMBER"
+    local marker="sha=$SOURCE_SHA config=$TEST_CONFIG shard=$SHARD_NUMBER cards=$PPU_CARDS"
+    printf '[ppu-ci] device-check=started %s\n' "$marker"
+    if TORCHINDUCTOR_FORCE_DISABLE_CACHES=1 check_device "$expected_wheel" &&
+        { [[ "$TEST_CONFIG" != distributed ]] || check_collective "$scratch"; }; then
+        printf '[ppu-ci] device-check=passed %s\n' "$marker"
     else
-        printf '[ppu-default] device-check=failed sha=%s shard=%s\n' "$SOURCE_SHA" "$SHARD_NUMBER"
+        printf '[ppu-ci] device-check=failed %s\n' "$marker"
         exit 1
     fi
     install_deps "$scratch"
 
     export CUSTOM_TEST_ARTIFACT_BUILD_DIR="$ROOT/build/custom_test_artifacts"
     # Select the timing snapshot by the upstream JOB_NAME, not the PPU check name.
-    export JOB_NAME=linux-jammy-cuda13.0-py3.10-gcc11
+    if [[ "$TEST_CONFIG" == inductor ]]; then
+        export JOB_NAME=linux-jammy-rocm-py3.10-mi350
+    else
+        export JOB_NAME=linux-jammy-cuda13.0-py3.10-gcc11
+    fi
     export BUILD_ENVIRONMENT=ppu-linux-ubuntu24.04-py3.12-cuda
-    export PPU_DEFAULT_SUITE=1 TEST_CONFIG=default NUM_TEST_SHARDS=14
+    export PPU_COMMUNITY_SUITE=1 TEST_CONFIG NUM_TEST_SHARDS
     exec bash .ci/pytorch/test.sh
 }
 
@@ -200,6 +285,13 @@ case "${1:-}" in
     build) build_inputs ;;
     verify|test)
         cd "$ROOT"
+        case "${TEST_CONFIG:-}:${PPU_CARDS:-}" in
+            default:1|inductor:1|distributed:2) ;;
+            *) fail 'expected default or inductor on one card, or distributed on two cards' ;;
+        esac
+        [[ "${NUM_TEST_SHARDS:-}" =~ ^[1-9][0-9]*$ ]] || fail 'expected a positive shard count'
+        [[ "${SHARD_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] && (( SHARD_NUMBER <= NUM_TEST_SHARDS )) \
+            || fail "expected a shard between 1 and $NUM_TEST_SHARDS"
         check_checkout
         export WHEEL_DIR="$ROOT/${WHEEL_DIR_REL:?}"
         SUITE_DIR="$ROOT/${SUITE_DIR_REL:?}"

@@ -4,7 +4,7 @@
 # shellcheck source=./common_utils.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common_utils.sh"
 set -e -o pipefail
-if [[ "${PPU_DEFAULT_SUITE:-}" != 1 ]]; then
+if [[ "${PPU_COMMUNITY_SUITE:-}" != 1 ]]; then
   set -x
 fi
 
