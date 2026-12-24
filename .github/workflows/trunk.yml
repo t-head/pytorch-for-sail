@@ -520,7 +520,7 @@ jobs:
 
   zhenwu-810e-build:
     name: Zhenwu 810E
-    if: &zhenwu_810e_pr >-
+    if: >-
       github.event_name == 'pull_request' && github.base_ref == 'v2.14.1' &&
       github.repository == 't-head/pytorch-for-sail' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -561,7 +561,13 @@ jobs:
 
   zhenwu-810e-td:
     name: Zhenwu 810E target determination
-    if: *zhenwu_810e_pr
+    if: >-
+      github.event_name == 'pull_request' && github.base_ref == 'v2.14.1' &&
+      github.repository == 't-head/pytorch-for-sail' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.base.repo.full_name == github.repository &&
+      (!github.event.label.name || startsWith(github.event.label.name, 'test-config/') ||
+       contains(fromJSON('["keep-going","ci-verbose-test-logs","ci-test-showlocals","ci-no-test-timeout","ci-no-td"]'), github.event.label.name))
     permissions:
       contents: read
       pull-requests: read

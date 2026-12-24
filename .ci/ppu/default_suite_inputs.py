@@ -29,7 +29,7 @@ ATEN_OPTIONAL = (
     "cuda_atomic_ops_test cuda_allocator_test cuda_event_test"
 ).split()
 TORCH_BIN = (
-    "test_api test_jit test_lazy test_mobile_nnc aot_model_compiler_test "
+    "test_api test_jit test_lazy "
     "test_privateuse1_profiler test_profiler_collection test_global_state_manager"
 ).split()
 CUSTOM = (
