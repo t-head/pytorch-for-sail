@@ -1,0 +1,166 @@
+name: Zhenwu 810E test (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      source-sha:
+        description: Commit SHA of the test inputs
+        type: string
+        required: true
+      docker-image:
+        description: Zhenwu PPU image used for building and testing
+        type: string
+        required: true
+      test-matrix:
+        description: Filtered JSON matrix for the community test suites
+        type: string
+        required: true
+      test-options:
+        description: JSON test flags from the build workflow
+        type: string
+        required: true
+      td-artifact:
+        description: Optional target determination artifact name
+        type: string
+        default: ''
+      wheel-artifact:
+        description: PyTorch wheel artifact name
+        type: string
+        required: true
+      default-suite-artifact:
+        description: Test bundle and source manifest artifact name
+        type: string
+        required: true
+
+jobs:
+  test:
+    name: zhenwu-810e-${{ matrix.config }} (${{ matrix.shard }}/${{ matrix.num_shards }})
+    if: ${{ toJSON(fromJSON(inputs.test-matrix).include) != '[]' }}
+    runs-on: ${{ matrix.runner }} # CPU runner that schedules the PPU Pod
+    container:
+      image: ghcr.io/actions/actions-runner:latest
+    timeout-minutes: 450
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(inputs.test-matrix) }}
+    env:
+      SOURCE_SHA: ${{ inputs.source-sha }}
+      TEST_CONFIG: ${{ matrix.config }}
+      SHARD_NUMBER: ${{ matrix.shard }}
+      NUM_TEST_SHARDS: ${{ matrix.num_shards }}
+      PPU_CARDS: ${{ matrix.cards }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      NO_TD: ${{ fromJSON(inputs.test-options).ci-no-td && '1' || '0' }}
+      CONTINUE_THROUGH_ERROR: ${{ fromJSON(inputs.test-options).keep-going && '1' || '0' }}
+      VERBOSE_TEST_LOGS: ${{ fromJSON(inputs.test-options).ci-verbose-test-logs && '1' || '0' }}
+      TEST_SHOWLOCALS: ${{ fromJSON(inputs.test-options).ci-test-showlocals && '1' || '0' }}
+      NO_TEST_TIMEOUT: ${{ fromJSON(inputs.test-options).ci-no-test-timeout && '1' || '0' }}
+      IMAGE: ${{ inputs.docker-image }}
+      NAMESPACE: ppu-sched
+      SOURCE_DIR: /workspace/source
+      NODE_SELECTOR: "board-type=OAM-810E"
+      PIP_INDEX: https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
+      TRITON_VERSION: "3.8.0+v0.1.0.sail2.2.0"
+      WHEEL_DIR_REL: dist/ppu-default-wheel
+      SUITE_DIR_REL: dist/ppu-default-inputs
+      TD_DIR_REL: dist/ppu-td
+      PPU_LOG_DIR: /tmp/zhenwu-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.config }}-${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.wheel-artifact }}
+          path: ${{ env.WHEEL_DIR_REL }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.default-suite-artifact }}
+          path: ${{ env.SUITE_DIR_REL }}
+      - name: Download target determination artifact
+        uses: actions/download-artifact@v4
+        if: inputs.td-artifact != '' && env.NO_TD != '1'
+        continue-on-error: true
+        with:
+          name: ${{ inputs.td-artifact }}
+          path: ${{ env.TD_DIR_REL }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify checkout and inputs before scheduling
+        run: bash .ci/ppu/default_suite.sh verify
+      - name: Run community test shard on Zhenwu 810E
+        id: ppu
+        uses: t-head/ci-infra/cluster-run@ba98a604774ac1d5c5bcbf69fcb5694fd91f3d51
+        with:
+          nnodes: 0
+          nproc_per_node: ${{ matrix.cards }}
+          node_selector: ${{ env.NODE_SELECTOR }}
+          image: ${{ env.IMAGE }}
+          namespace: ${{ env.NAMESPACE }}
+          source_dir: ${{ env.SOURCE_DIR }}
+          timeout_minutes: 60
+          execution_timeout_minutes: 360
+          log_dir: ${{ env.PPU_LOG_DIR }}
+          command: |
+            set -e
+            cd '${{ env.SOURCE_DIR }}'
+            SOURCE_SHA='${{ env.SOURCE_SHA }}' \
+            TEST_CONFIG='${{ env.TEST_CONFIG }}' \
+            SHARD_NUMBER='${{ env.SHARD_NUMBER }}' \
+            NUM_TEST_SHARDS='${{ env.NUM_TEST_SHARDS }}' \
+            PPU_CARDS='${{ env.PPU_CARDS }}' \
+            PR_NUMBER='${{ env.PR_NUMBER }}' \
+            GITHUB_WORKFLOW=trunk \
+            NO_TD='${{ env.NO_TD }}' \
+            CONTINUE_THROUGH_ERROR='${{ env.CONTINUE_THROUGH_ERROR }}' \
+            VERBOSE_TEST_LOGS='${{ env.VERBOSE_TEST_LOGS }}' \
+            TEST_SHOWLOCALS='${{ env.TEST_SHOWLOCALS }}' \
+            NO_TEST_TIMEOUT='${{ env.NO_TEST_TIMEOUT }}' \
+            TD_DIR_REL='${{ env.TD_DIR_REL }}' \
+            WHEEL_DIR_REL='${{ env.WHEEL_DIR_REL }}' \
+            SUITE_DIR_REL='${{ env.SUITE_DIR_REL }}' \
+            PIP_INDEX='${{ env.PIP_INDEX }}' \
+            TRITON_VERSION='${{ env.TRITON_VERSION }}' \
+            exec bash .ci/ppu/default_suite.sh test
+      - name: Summarize shard result
+        if: always()
+        env:
+          RESULT: ${{ steps.ppu.outputs.job_status }}
+          PPU_OUTCOME: ${{ steps.ppu.outcome }}
+          SHARD_CANCELLED: ${{ job.status == 'cancelled' }}
+          PPU_JOB: ${{ steps.ppu.outputs.job_name }}
+        shell: bash
+        run: |
+          device='not observed'
+          if [[ "$PPU_JOB" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+            log="$PPU_LOG_DIR/$PPU_JOB/monitor.log"
+            # Match only known status markers; never copy raw logs into public checks.
+            if [[ -r "$log" ]]; then
+              for state in failed passed started; do
+                if grep -Eq "^(\[worker-0\]|[0-9T:Z.+-]+) \[ppu-ci\] device-check=$state sha=$SOURCE_SHA config=$TEST_CONFIG shard=$SHARD_NUMBER cards=$PPU_CARDS$" "$log" 2>/dev/null; then
+                  device="$state"
+                  break
+                fi
+              done
+            fi
+          fi
+          case "$RESULT" in
+            succeeded|failed|timeout|cancelled) ;;
+            *) RESULT='not run' ;;
+          esac
+          if [[ "$SHARD_CANCELLED" == true ]]; then
+            RESULT=cancelled
+          elif [[ "$RESULT" == succeeded ]]; then
+            if [[ "$PPU_OUTCOME" != success || "$device" != passed ]]; then
+              RESULT=failed
+            fi
+          fi
+          printf 'Suite: `%s` (Zhenwu 810E)\n\nSHA: `%s`\n\nShard: `%s/%s`\n\nCards: `%s`\n\nDevice self-check: `%s`\n\nPPU job: `%s`\n' \
+            "$TEST_CONFIG" "$SOURCE_SHA" "$SHARD_NUMBER" "$NUM_TEST_SHARDS" "$PPU_CARDS" "$device" "$RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$SHARD_CANCELLED" != true && "$PPU_OUTCOME" == success && "$RESULT" != succeeded ]]; then
+            exit 1
+          fi

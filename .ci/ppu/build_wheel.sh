@@ -66,6 +66,10 @@ mkdir -p "$WHEELHOUSE"
 python3 -m pip wheel . -v --no-build-isolation --no-deps --no-cache-dir \
   --wheel-dir "$WHEELHOUSE"
 
+if [[ "${BUILD_DEFAULT_SUITE:-false}" == true ]]; then
+    bash "$REPO_ROOT/.ci/ppu/default_suite.sh" build
+fi
+
 # Return to the checkout and clear temporary import overrides.
 cd "$REPO_ROOT"
 unset PYTHONPATH SKBUILD_EDITABLE_SKIP
