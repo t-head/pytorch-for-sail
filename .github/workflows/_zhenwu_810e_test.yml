@@ -34,7 +34,7 @@ on:
 
 jobs:
   test:
-    name: linux-cuda-${{ matrix.config }}-on-ppu (${{ matrix.shard }}/${{ matrix.num_shards }})
+    name: zhenwu-810e-${{ matrix.config }} (${{ matrix.shard }}/${{ matrix.num_shards }})
     if: ${{ toJSON(fromJSON(inputs.test-matrix).include) != '[]' }}
     runs-on: ${{ matrix.runner }} # CPU runner that schedules the PPU Pod
     container:
