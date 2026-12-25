@@ -1,8 +1,7 @@
 diff --git a/libkineto/CMakeLists.txt b/libkineto/CMakeLists.txt
 --- a/libkineto/CMakeLists.txt
 +++ b/libkineto/CMakeLists.txt
-@@ -84,9 +84,12 @@
- 
+@@ -100,8 +100,11 @@
  # Per-backend configure-time setup.
  if(KINETO_BACKEND STREQUAL "cuda")
    # CUDA / CUPTI detection
@@ -11,7 +10,6 @@ diff --git a/libkineto/CMakeLists.txt b/libkineto/CMakeLists.txt
 +  if(NOT TARGET CUDA::cupti OR NOT TARGET CUDA::cudart)
 +    find_package(CUDAToolkit REQUIRED)
 +  endif()
-   if(NOT TARGET CUDA::cupti)
-     message(FATAL_ERROR
-       "KINETO_BACKEND=cuda but CUPTI was not found. "
-       "Install the CUDA Toolkit with CUPTI, set CUDAToolkit_ROOT, "
+   # hwBufferAppendMode and KEEP_LATEST were added in CUDA 12.8
+   if(KINETO_ENABLE_CUPTI_PM_SAMPLING AND
+      CUDAToolkit_VERSION VERSION_LESS "12.8")
