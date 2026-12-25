@@ -70,12 +70,18 @@ def _updated_hashes(hash_file, files_to_hash):
 @click.command()
 def regenerate_version():
     """Regenerate version.py."""
+    import os
+
     cmd = [
         sys.executable,
         "-m",
         "tools.generate_torch_version",
         "--is-debug=false",
     ]
+    for backend in ("ppu", "sail"):
+        version = os.environ.get(f"{backend.upper()}_VERSION", "")
+        if version:
+            cmd.append(f"--{backend}-version={version}")
     spin.util.run(cmd)
 
 
@@ -678,6 +684,33 @@ def test(ctx, ci, args):
             "`spin develop` or `spin install`." + "".join(f"\n{line}" for line in last)
         )
     raise SystemExit(p.returncode)
+
+
+@click.command()
+@click.option(
+    "--output-dir",
+    default=None,
+    help="Write the converted tree to this directory (out-of-place).",
+)
+@click.option(
+    "--force",
+    is_flag=True,
+    help="Force re-conversion even if the tree is up to date.",
+)
+def sailify(output_dir, force):
+    """Convert CUDA sources to PPU sources with Sailify.
+
+    Requires USE_SAIL=1 in the environment. In-place by default; set
+    --output-dir for out-of-place conversion. The build must then be
+    run in the output tree.
+    """
+    from tools.sailify.convert import run_full_sailify
+
+    run_full_sailify(
+        CWD,
+        output_dir=output_dir,
+        force=force,
+    )
 
 
 PYREFLY_LINTER_SCRIPT = CWD / "tools" / "linter" / "adapters" / "pyrefly_linter.py"

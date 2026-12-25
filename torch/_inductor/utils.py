@@ -2137,6 +2137,15 @@ def is_big_gpu(index_or_device: int | torch.device = 0) -> bool:
             return False
         return True
 
+    # Treat Zhenwu PPU devices as eligible for GPU template selection without
+    # applying the CUDA/XPU minimum-SM heuristic below. This does not enable
+    # max-autotune or bypass the other template eligibility checks.
+    if (
+        getattr(torch.version, "ppu", None)
+        or getattr(torch.version, "sail", None) is not None
+    ) and torch.cuda.is_available():
+        return True
+
     min_sms = 16 if device.type == "xpu" else 68  # 3080
     avail_sms = prop.multi_processor_count
     if avail_sms < min_sms:
@@ -5107,6 +5116,15 @@ def is_cudagraph_unsafe_fx_node(fx_node: torch.fx.Node) -> bool:
     """
     target = fx_node.target
 
+    # SAIL cannot capture a device-to-CPU transfer. Partition it before capture.
+    if (
+        getattr(torch.version, "sail", None) is not None
+        and str(target) == "prims.device_put.default"
+    ):
+        destination = fx_node.args[1] if len(fx_node.args) > 1 else None
+        if str(destination) in ("cpu", "device(type='cpu')", "device(type=cpu)"):
+            return True
+
     # Check against the forbidden ops set
     if str(target) in FORBIDDEN_CUDAGRAPH_OPS:
         return True
@@ -5348,7 +5366,9 @@ def maybe_aoti_standalone_config(config_patches: dict[str, Any]) -> dict[str, An
         patch_config(config_patches, "aot_inductor.embed_kernel_binary", True)
         # Default to use multi-arch kernel codegen for non-rocm GPU
         patch_config(
-            config_patches, "aot_inductor.emit_multi_arch_kernel", not torch.version.hip
+            config_patches,
+            "aot_inductor.emit_multi_arch_kernel",
+            not torch.version.hip and not (torch.version.ppu or torch.version.sail),
         )
         patch_config(
             config_patches, "aot_inductor.model_name_for_generated_files", "aoti_model"

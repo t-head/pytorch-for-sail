@@ -18,7 +18,7 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
  # UBSAN triggers when compiling protobuf, so we need to disable it.
 set(UBSAN_FLAG "-fsanitize=undefined")
 
-# ---[ CUDA
+# ---[ CUDA / PPU-native
 if(USE_CUDA)
   # public/*.cmake uses CAFFE2_USE_*
   set(CAFFE2_USE_CUDA ${USE_CUDA})
@@ -26,7 +26,12 @@ if(USE_CUDA)
   set(CAFFE2_USE_CUSPARSELT ${USE_CUSPARSELT})
   set(CAFFE2_USE_CUFILE ${USE_CUFILE})
   set(CAFFE2_USE_NVRTC ${USE_NVRTC})
-  include(${CMAKE_CURRENT_LIST_DIR}/public/cuda.cmake)
+  # Branch point: SAIL mode → hg_native.cmake (PPU SDK); otherwise → cuda.cmake
+  if(USE_SAIL)
+    include(${CMAKE_CURRENT_LIST_DIR}/public/hg_native.cmake)
+  else()
+    include(${CMAKE_CURRENT_LIST_DIR}/public/cuda.cmake)
+  endif()
   if(CAFFE2_USE_CUDA)
     # A helper variable recording the list of Caffe2 dependent libraries
     # torch::cudart is dealt with separately, due to CUDA_ADD_LIBRARY
@@ -1008,11 +1013,18 @@ endif(USE_LLVM)
 
 # ---[ cuDNN
 if(USE_CUDNN)
-  if(CUDNN_VERSION VERSION_LESS 8.5)
-    message(FATAL_ERROR "PyTorch needs CuDNN-8.5 or above, but found ${CUDNN_VERSION}. Builds are still possible with `USE_CUDNN=0`")
+  # Guard version check — CUDNN_VERSION may be empty on SAIL path
+  if(CUDNN_FOUND)
+    if(CUDNN_VERSION VERSION_LESS 8.5)
+      message(FATAL_ERROR "PyTorch needs CuDNN-8.5 or above, but found ${CUDNN_VERSION}. Builds are still possible with `USE_CUDNN=0`")
+    endif()
+  elseif(NOT USE_SAIL)
+    message(FATAL_ERROR "CuDNN not found. Builds are still possible with `USE_CUDNN=0`")
   endif()
   set(CUDNN_FRONTEND_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/cudnn_frontend/include)
-  target_include_directories(torch::cudnn INTERFACE ${CUDNN_FRONTEND_INCLUDE_DIR})
+  if(TARGET torch::cudnn)
+    target_include_directories(torch::cudnn INTERFACE ${CUDNN_FRONTEND_INCLUDE_DIR})
+  endif()
 endif()
 
 # ---[ nvtx
@@ -1196,8 +1208,13 @@ if(USE_ROCM)
   endif()
 endif()
 
-# ---[ NCCL
-if(USE_NCCL)
+# ---[ GPU collective communication
+if(USE_SAIL)
+  if(USE_PCCL)
+    include(${CMAKE_CURRENT_LIST_DIR}/External/pccl.cmake)
+    list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS __caffe2_pccl)
+  endif()
+elseif(USE_NCCL)
   if(NOT (USE_CUDA OR USE_ROCM))
     message(WARNING
         "Not using CUDA/ROCM, so disabling USE_NCCL. Suppress this warning with "
@@ -1261,9 +1278,14 @@ if(USE_DISTRIBUTED AND USE_TENSORPIPE)
   if(MSVC)
     message(WARNING "Tensorpipe cannot be used on Windows.")
   else()
+    # SAIL: tensorpipe always uses CUDA support.
+    # USE_CUDA is ON in both CUDA-compat and SAIL modes.
     if(USE_CUDA)
       set(TP_USE_CUDA ON CACHE BOOL "" FORCE)
       set(TP_ENABLE_CUDA_IPC ON CACHE BOOL "" FORCE)
+    else()
+      set(TP_USE_CUDA OFF CACHE BOOL "" FORCE)
+      set(TP_ENABLE_CUDA_IPC OFF CACHE BOOL "" FORCE)
     endif()
     set(TP_BUILD_LIBUV ON CACHE BOOL "" FORCE)
     add_compile_definitions(TORCH_USE_LIBUV)
@@ -1272,7 +1294,47 @@ if(USE_DISTRIBUTED AND USE_TENSORPIPE)
 
     # Tensorpipe uses cuda_add_library
     torch_update_find_cuda_flags()
+
+    # SAIL: intercept find_package(CUDA) for tensorpipe
+    if(USE_SAIL)
+      set(_PPU_INTERCEPT_CUDA ON)
+      macro(find_package _fp_pkg)
+        if(_PPU_INTERCEPT_CUDA AND "${_fp_pkg}" STREQUAL "CUDA")
+          message(STATUS "PPU SAIL: intercepting find_package(CUDA) → PPU SDK")
+          set(CUDA_TOOLKIT_ROOT_DIR "${PPU_TOOLKIT_ROOT_DIR}")
+          set(CUDA_INCLUDE_DIRS "${PPU_TOOLKIT_ROOT_DIR}/targets/x86_64-linux/include")
+          set(CUDA_VERSION "${CUDA_VERSION}")
+          if(NOT CUDA_NVCC_EXECUTABLE)
+            set(CUDA_NVCC_EXECUTABLE "${CMAKE_HG_COMPILER}")
+          endif()
+          find_library(CUDA_CUDART_LIBRARY
+            NAMES hggcrt1
+            PATHS "${PPU_TOOLKIT_ROOT_DIR}/lib"
+                  "${PPU_TOOLKIT_ROOT_DIR}/targets/x86_64-linux/lib"
+            NO_DEFAULT_PATH)
+          find_library(_fp_hggc_lib NAMES hggc
+            PATHS "${PPU_TOOLKIT_ROOT_DIR}/targets/x86_64-linux/lib"
+            NO_DEFAULT_PATH)
+          set(CUDA_LIBRARIES "${CUDA_CUDART_LIBRARY}")
+          if(_fp_hggc_lib)
+            list(APPEND CUDA_LIBRARIES "${_fp_hggc_lib}")
+          endif()
+          set(CUDA_FOUND TRUE)
+          message(STATUS "  CUDA_INCLUDE_DIRS    = ${CUDA_INCLUDE_DIRS}")
+          message(STATUS "  CUDA_CUDART_LIBRARY  = ${CUDA_CUDART_LIBRARY}")
+          message(STATUS "  CUDA_LIBRARIES       = ${CUDA_LIBRARIES}")
+        else()
+          cmake_language(CALL _find_package "${_fp_pkg}" ${ARGN})
+        endif()
+      endmacro()
+    endif()
+
     add_subdirectory(${PROJECT_SOURCE_DIR}/third_party/tensorpipe)
+
+    # Disable CUDA interception for subsequent find_package calls
+    if(USE_SAIL)
+      set(_PPU_INTERCEPT_CUDA OFF)
+    endif()
     # Suppress warning to unblock libnop compilation by clang-17
     # See https://github.com/pytorch/pytorch/issues/151316
     target_compile_options_if_supported(tensorpipe -Wno-missing-template-arg-list-after-template-kw)
@@ -1327,22 +1389,80 @@ if(USE_GLOO)
       set(ENV{GLOO_ROCM_ARCH} "${PYTORCH_ROCM_ARCH}")
     endif()
     if(NOT USE_SYSTEM_GLOO)
-      set(GLOO_USE_CUDA_TOOLKIT ON CACHE BOOL "" FORCE)
+      # SAIL: gloo builds its own SAIL/HGGC device backend (gloo_hg).
+      if(USE_SAIL)
+        set(USE_CUDA_SAVED ${USE_CUDA})
+        set(USE_CUDA OFF)
+        message(STATUS "PPU SAIL: building gloo with PPU/HGGC device support (gloo_hg)")
+      else()
+        set(USE_PPU_SAVED ${USE_PPU})
+        set(USE_PPU OFF)
+        set(GLOO_USE_CUDA_TOOLKIT ON CACHE BOOL "" FORCE)
+      endif()
 
       # Disable NCCL/RCCL since we don't use Gloo+NCCL, make sure to re-enable it!
       set(USE_NCCL_SAVED ${USE_NCCL})
       set(USE_RCCL_SAVED ${USE_RCCL})
       set(USE_NCCL OFF)
       set(USE_RCCL OFF)
-      add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo)
+      # SAIL builds use the SAIL/HGGC-enabled gloo fork (gloo-for-sail), which
+      # provides the gloo_hg backend via its cmake/Sailify.cmake + Hggc.cmake;
+      # CUDA-compat and pristine upstream builds keep using third_party/gloo.
+      if(USE_SAIL)
+        set(GLOO_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo-for-sail")
+        set(GLOO_BINARY_SUBDIR "third_party/gloo-for-sail")
+      else()
+        set(GLOO_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo")
+        set(GLOO_BINARY_SUBDIR "third_party/gloo")
+      endif()
+
+      # SAIL: apply the torch-level patch to gloo-for-sail/cmake/Sailify.cmake.
+      # The patch is maintained in tools/sailify/patches/ so the submodule file
+      # is not modified in the repository; it is only patched at build time.
+      if(USE_SAIL AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sailify/patches/gloo-for-sail-cmake-sailify.patch")
+        set(GLOO_SAILIFY_PATCH "${PROJECT_SOURCE_DIR}/tools/sailify/patches/gloo-for-sail-cmake-sailify.patch")
+        file(READ "${GLOO_SOURCE_DIR}/cmake/Sailify.cmake" GLOO_SAILIFY_CMAKE_CONTENT)
+        if(NOT GLOO_SAILIFY_CMAKE_CONTENT MATCHES "SAILIFY_RUN_COMMAND")
+          execute_process(
+            COMMAND patch -p1 -i "${GLOO_SAILIFY_PATCH}"
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE GLOO_SAILIFY_PATCH_RESULT
+          )
+          if(NOT GLOO_SAILIFY_PATCH_RESULT EQUAL 0)
+            message(FATAL_ERROR "Failed to apply gloo-for-sail Sailify.cmake patch: ${GLOO_SAILIFY_PATCH}")
+          endif()
+          message(STATUS "Applied gloo-for-sail Sailify.cmake patch")
+        else()
+          message(STATUS "gloo-for-sail Sailify.cmake patch already applied")
+        endif()
+      endif()
+
+      add_subdirectory(${GLOO_SOURCE_DIR})
       set(USE_NCCL ${USE_NCCL_SAVED})
       set(USE_RCCL ${USE_RCCL_SAVED})
+
+      # SAIL: restore USE_CUDA and make gloo_hg PIC
+      if(USE_SAIL)
+        set(USE_CUDA ${USE_CUDA_SAVED})
+        if(TARGET gloo_hg)
+          set_property(TARGET gloo_hg PROPERTY POSITION_INDEPENDENT_CODE ON)
+        endif()
+      else()
+        set(USE_PPU ${USE_PPU_SAVED})
+      endif()
 
       # Here is a little bit hacky. We have to put PROJECT_BINARY_DIR in front
       # of PROJECT_SOURCE_DIR with/without conda system. The reason is that
       # gloo generates a new config.h in the binary directory.
-      include_directories(BEFORE SYSTEM ${CMAKE_CURRENT_LIST_DIR}/../third_party/gloo)
-      include_directories(BEFORE SYSTEM ${PROJECT_BINARY_DIR}/third_party/gloo)
+      include_directories(BEFORE SYSTEM ${GLOO_SOURCE_DIR})
+      include_directories(BEFORE SYSTEM ${PROJECT_BINARY_DIR}/${GLOO_BINARY_SUBDIR})
+
+      # gloo's SAIL conversion is generated under its binary directory. Torch
+      # translation units must prefer those SAIL headers over pristine CUDA ones.
+      if(USE_SAIL)
+        include_directories(BEFORE SYSTEM
+          ${PROJECT_BINARY_DIR}/${GLOO_BINARY_SUBDIR}/sailify)
+      endif()
     else()
       find_package(Gloo)
       if(NOT Gloo_FOUND)
@@ -1402,12 +1522,15 @@ if(USE_GLOO)
     # Add explicit dependency since NCCL is built from third_party.
     # Without dependency, make -jN with N>1 can fail if the NCCL build
     # hasn't finished when CUDA targets are linked.
-    if(NOT USE_SYSTEM_NCCL AND USE_NCCL AND NOT USE_ROCM)
+    # (Under SAIL there is no gloo_cuda target and no nccl_external.)
+    if(NOT USE_SYSTEM_NCCL AND USE_NCCL AND NOT USE_ROCM AND NOT USE_SAIL)
       add_dependencies(gloo_cuda nccl_external)
     endif()
-    # Pick the right dependency depending on USE_CUDA
+    # Pick the right dependency depending on the backend
     list(APPEND Caffe2_DEPENDENCY_LIBS gloo)
-    if(USE_CUDA)
+    if(USE_SAIL)
+      list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS gloo_hg)
+    elseif(USE_CUDA)
       list(APPEND Caffe2_CUDA_DEPENDENCY_LIBS gloo_cuda)
     elseif(USE_ROCM)
       list(APPEND Caffe2_HIP_DEPENDENCY_LIBS gloo_hip)
@@ -1719,7 +1842,19 @@ if(USE_KINETO AND INTERN_BUILD_MOBILE AND USE_LITE_INTERPRETER_PROFILER AND (USE
 endif()
 
 if(USE_KINETO)
-  if(USE_CUDA)
+  if(USE_SAIL)
+    # SAIL: sailify rewrites Kineto's CUPTI backend to the native hgpti
+    # API, and hg_native.cmake maps CUDA::cupti -> libhgpti.so and
+    # CUDA::cudart -> libhggcrt. No CUDA toolkit layout is needed, so the
+    # CUPTI backend can be enabled whenever those targets are present.
+    if(TARGET CUDA::cupti AND TARGET CUDA::cudart)
+      set(KINETO_BACKEND "cuda" CACHE STRING "" FORCE)
+      message(STATUS "Using Kineto CUPTI (hgpti) backend for PPU SAIL")
+    else()
+      set(KINETO_BACKEND "cpu" CACHE STRING "" FORCE)
+      message(STATUS "Using CPU-only version of Kineto for PPU SAIL")
+    endif()
+  elseif(USE_CUDA)
     set(KINETO_BACKEND "cuda" CACHE STRING "" FORCE)
     message(STATUS "Using Kineto with CUPTI support")
   elseif(USE_ROCM)
@@ -1740,7 +1875,9 @@ if(USE_KINETO)
   # Kineto's unit tests need gtest, which only exists when BUILD_TEST is on.
   # The xpu backend is excluded because its tests compile SYCL device code
   # through an ExternalProject, which does not fit inside this build.
-  if(BUILD_TEST AND NOT KINETO_BACKEND STREQUAL "xpu")
+  # PPU SAIL: the hgpti CUPTI shim lacks the CUDA 12.8+/13 trace enums used by
+  # Kineto's in-tree tests, so skip building them regardless of BUILD_TEST.
+  if(BUILD_TEST AND NOT KINETO_BACKEND STREQUAL "xpu" AND NOT USE_SAIL)
     set(KINETO_BUILD_TESTS ON CACHE BOOL "" FORCE)
   else()
     set(KINETO_BUILD_TESTS OFF CACHE BOOL "" FORCE)

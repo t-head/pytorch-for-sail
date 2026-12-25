@@ -21,7 +21,7 @@ from collections import defaultdict
 from copy import deepcopy
 from itertools import product
 from random import randint
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import psutil
 
@@ -2793,6 +2793,15 @@ raise RuntimeError("device assert did not fire")
         counted = t.bincount(minlength=65536)
         self.assertEqual(torch.sum(counted), 10)
 
+        # Cover the SAIL Zhenwu 810/Zhenwu 810E shared-memory boundary. The TSM CAS patch
+        # adds static TSM to this kernel, so these bin counts must launch and
+        # preserve every input element on both sides of the 32739-bin case.
+        for nbins in range(32737, 32742):
+            t = torch.randint(0, nbins, (5000,), device="cuda")
+            counts = torch.bincount(t, minlength=nbins)
+            self.assertEqual(counts.numel(), nbins)
+            self.assertEqual(counts.sum().item(), t.numel())
+
     @largeTensorTest("18GB", "cuda")
     @serialTest()
     def test_bincount_int32_overflow(self):
@@ -4233,7 +4242,7 @@ torch.cuda.synchronize()
             capture(g3)
             self.assertGreater(os.path.getsize(p3), 0)
             with self.assertRaisesRegex(
-                RuntimeError, r"No (cuda|hip)Graph_t is available"
+                RuntimeError, r"No (cuda|hip|hggc)Graph_t is available"
             ):
                 g3.debug_dump(os.path.join(tempdir, "nope.dot"))
 
@@ -5065,7 +5074,10 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
         torch.cuda.empty_cache()
 
         size = 1000
-        kSmallBuffer = 2097152
+        if torch.version.ppu or torch.version.sail:
+            kSmallBuffer = 8388608
+        else:
+            kSmallBuffer = 2097152
 
         def func_with_temps(t, val):
             x = t.clone() + val
@@ -5327,8 +5339,16 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
     )
     def test_graph_memory_stats_and_use_result_after_destroy_graph(self):
         kSmallSize = 1048576
-        kSmallBuffer = 2097152
-        kLargeBuffer = 20971520
+        # Three working tensors at the 1 MiB and 10 MiB boundaries fit in one
+        # segment with the SAIL/Zhenwu PPU pool sizes, but need two on CUDA.
+        if torch.version.ppu or torch.version.sail:
+            kSmallBuffer = 8388608
+            kLargeBuffer = 33554432
+            packed_segments = 1
+        else:
+            kSmallBuffer = 2097152
+            kLargeBuffer = 20971520
+            packed_segments = 2
         kMinLargeAlloc = 10485760
         kRoundLarge = 2097152
 
@@ -5337,12 +5357,18 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
         # this was annoying to write but stresses the expectations pretty rigorously
         cases = (
             (512 // elem, 1, 1 * kSmallBuffer, kSmallBuffer, "small_pool"),
-            (kSmallSize // elem, 2, 2 * kSmallBuffer, kSmallBuffer, "small_pool"),
+            (
+                kSmallSize // elem,
+                packed_segments,
+                packed_segments * kSmallBuffer,
+                kSmallBuffer,
+                "small_pool",
+            ),
             ((kSmallSize + 512) // elem, 1, kLargeBuffer, kLargeBuffer, "large_pool"),
             (
                 (kMinLargeAlloc - 512) // elem,
-                2,
-                2 * kLargeBuffer,
+                packed_segments,
+                packed_segments * kLargeBuffer,
                 kLargeBuffer,
                 "large_pool",
             ),
@@ -5422,7 +5448,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
                         and "reserved" in stat
                         and (numel == cases[3][0] or numel == cases[4][0])
                     ):
-                        expected = 2 * kLargeBuffer
+                        expected = packed_segments * kLargeBuffer
 
                     self.assertEqual(
                         current,
@@ -5463,7 +5489,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
                     and "reserved" in stat
                     and numel == cases[3][0]
                 ):
-                    expected = 2 * kLargeBuffer
+                    expected = packed_segments * kLargeBuffer
                 if (
                     self.expandable_segments
                     and "reserved" in stat
@@ -6203,7 +6229,7 @@ torch._C._cuda_setCheckpointPoolState(device, state, [], [])
 
         with self.assertRaisesRegex(
             RuntimeError,
-            r"No (cuda|hip)Graph_t is available",
+            r"No (cuda|hip|hggc)Graph_t is available",
         ):
             raw_pointer = graph.raw_cuda_graph()
 
@@ -7863,6 +7889,16 @@ class TestCudaAllocator(TestCase):
                 "expandable_segments:True,max_split_size_mb:40"
             )
             b = alloc(40)
+            if torch.version.ppu or torch.version.sail:
+                # SAIL maps expandable large segments in 32 MB pages, so a 40 MB
+                # allocation reserves a 64 MB segment. Allow one more 40 MB
+                # allocation based on the actual reserved size.
+                total_allowed = torch.cuda.memory_reserved() + 40 * mb
+                fraction_allowed = total_allowed / all_memory
+                self.assertEqual(
+                    int(round(fraction_allowed * all_memory)), total_allowed
+                )
+                torch.cuda.memory.set_per_process_memory_fraction(fraction_allowed)
             torch.cuda.memory._set_allocator_settings(
                 "expandable_segments:False,max_split_size_mb:40"
             )
@@ -8457,8 +8493,12 @@ print(f"{torch.cuda.device_count()}")
 
 MIN_BLOCK_SIZE = 512
 SMALL_SIZE = 1048576
-SMALL_BUFFER = 2097152
-LARGE_BUFFER = 20971520
+if torch.version.ppu or torch.version.sail:
+    SMALL_BUFFER = 8388608
+    LARGE_BUFFER = 33554432
+else:
+    SMALL_BUFFER = 2097152
+    LARGE_BUFFER = 20971520
 
 
 def get_cudagraph_segments(pool_id):
@@ -9505,15 +9545,32 @@ for args in ((a, b), (a, b, False)):
             # (1 MB) that got packed into the existing 2 MB buffer
             self.assertEqual(len(pool.snapshot()), 1)
 
-            out_2 = torch.randn(nelem_1mb, device="cuda")
+            if torch.version.ppu or torch.version.sail:
+                # SAIL uses an 8 MB minimum segment. Allocate enough additional
+                # 1 MB tensors to exceed the first segment's capacity.
+                segment_size = pool.snapshot()[0]["total_size"]
+                allocation_size = (
+                    nelem_1mb * torch.empty((), dtype=torch.float32).element_size()
+                )
+                additional_allocations = (
+                    segment_size - 2 * allocation_size
+                ) // allocation_size + 1
+                pool_outputs = [
+                    torch.randn(nelem_1mb, device="cuda")
+                    for _ in range(additional_allocations)
+                ]
+            else:
+                out_2 = torch.randn(nelem_1mb, device="cuda")
+                pool_outputs = [out_2]
 
             # pool now should have 2 segments since the CUDACachingAllocator had
-            # to make a new 2 MB buffer to accommodate out_2
+            # to make a new buffer to accommodate the additional allocation(s)
             self.assertEqual(len(pool.snapshot()), 2)
 
         self.assertEqual(len(pool.snapshot()), 2)
 
-        del out_0, out_1, out_2
+        del out_0, out_1
+        del pool_outputs
 
         # pool's destructor calls emptyCache()
         del pool
@@ -10764,6 +10821,14 @@ for args in ((a, b), (a, b, False)):
             "reserved_bytes_by_private_pools"
         ][pool_id]
 
+    def _private_pool_snapshot_reserved_bytes(self, pool_id):
+        return sum(
+            segment["total_size"]
+            for segment in torch.cuda.memory_snapshot()
+            if segment["device"] == torch.cuda.current_device()
+            and tuple(segment["segment_pool_id"]) == pool_id
+        )
+
     def _check_reserved_bytes_by_private_pools(self):
         # 5M float32 elements = 20MB per tensor, above kMinLargeAlloc (10MB)
         NELEMS = 5 * 1024 * 1024
@@ -10822,6 +10887,9 @@ for args in ((a, b), (a, b, False)):
         self.assertEqual(reserved_bytes["freed"], reserved_after_alloc)
 
         # Case 5: Two private pools maintain separate entries.
+        is_sail_or_ppu = bool(
+            getattr(torch.version, "sail", None) or getattr(torch.version, "ppu", None)
+        )
         pool1 = torch.cuda.MemPool()
         pool2 = torch.cuda.MemPool()
         pool1_id = pool1.id
@@ -10829,12 +10897,28 @@ for args in ((a, b), (a, b, False)):
         with torch.cuda.use_mem_pool(pool1):
             t1 = torch.randn(NELEMS, device="cuda", dtype=torch.float32)
         reserved1 = self._reserved_bytes_by_private_pool(pool1_id)["all"]["current"]
-        self.assertEqual(reserved1, TENSOR_SIZE)
+        if is_sail_or_ppu:
+            self.assertGreaterEqual(reserved1, TENSOR_SIZE)
+            self.assertEqual(
+                reserved1, self._private_pool_snapshot_reserved_bytes(pool1_id)
+            )
+        else:
+            self.assertEqual(reserved1, TENSOR_SIZE)
 
         with torch.cuda.use_mem_pool(pool2):
             t2 = torch.randn(NELEMS, device="cuda", dtype=torch.float32)
         reserved2 = self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"]
-        self.assertEqual(reserved2, TENSOR_SIZE)
+        if is_sail_or_ppu:
+            self.assertGreaterEqual(reserved2, TENSOR_SIZE)
+            self.assertEqual(
+                reserved2, self._private_pool_snapshot_reserved_bytes(pool2_id)
+            )
+            self.assertEqual(
+                self._reserved_bytes_by_private_pool(pool1_id)["all"]["current"],
+                reserved1,
+            )
+        else:
+            self.assertEqual(reserved2, TENSOR_SIZE)
 
         # Deleting one pool zeros only that pool's current bytes.
         del t1
@@ -10843,10 +10927,20 @@ for args in ((a, b), (a, b, False)):
         self.assertEqual(
             self._reserved_bytes_by_private_pool(pool1_id)["all"]["current"], 0
         )
-        self.assertEqual(
-            self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"],
-            TENSOR_SIZE,
-        )
+        if is_sail_or_ppu:
+            self.assertEqual(
+                self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"],
+                reserved2,
+            )
+            self.assertEqual(self._private_pool_snapshot_reserved_bytes(pool1_id), 0)
+            self.assertEqual(
+                self._private_pool_snapshot_reserved_bytes(pool2_id), reserved2
+            )
+        else:
+            self.assertEqual(
+                self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"],
+                TENSOR_SIZE,
+            )
 
         # Deleting the second pool also zeros it, while the entry remains.
         del t2
@@ -10855,6 +10949,8 @@ for args in ((a, b), (a, b, False)):
         self.assertEqual(
             self._reserved_bytes_by_private_pool(pool2_id)["all"]["current"], 0
         )
+        if is_sail_or_ppu:
+            self.assertEqual(self._private_pool_snapshot_reserved_bytes(pool2_id), 0)
 
     @serialTest()
     def test_reserved_bytes_by_private_pools(self):
@@ -11953,6 +12049,36 @@ class TestCudaAutocast(TestAutocast):
 
 
 class TestCompileKernel(TestCase):
+    def test_nvrtc_create_program_error(self):
+        from torch.cuda import _utils
+
+        for error_string, message in (
+            (b"NVRTC_ERROR_INVALID_INPUT", "NVRTC_ERROR_INVALID_INPUT"),
+            (None, "Unknown CUDA error"),
+        ):
+            with self.subTest(error_string=error_string):
+                rtc = Mock(spec=[
+                    "nvrtcCreateProgram", "nvrtcGetErrorString", "nvrtcCompileProgram",
+                ])
+                rtc.nvrtcCreateProgram.return_value = 1
+                rtc.nvrtcGetErrorString.return_value = error_string
+                with (
+                    patch.object(_utils, "_get_gpu_rtc_library", return_value=rtc),
+                    patch.object(_utils, "_is_sail_mode", return_value=False),
+                    patch.object(_utils, "_get_gpu_rtc_compatible_flags", return_value=[]),
+                    patch.object(torch.version, "hip", None),
+                    patch.object(torch.version, "ppu", "test", create=True),
+                    patch("torch.utils.cpp_extension.include_paths", return_value=[]),
+                    self.assertRaisesRegex(RuntimeError, f"CUDA error: {message}"),
+                ):
+                    _utils._nvrtc_compile("", "invalid", compute_capability="80")
+
+                rtc.nvrtcCreateProgram.assert_called_once()
+                rtc.nvrtcGetErrorString.assert_called_once_with(1)
+                self.assertEqual(rtc.nvrtcGetErrorString.argtypes, [ctypes.c_int])
+                self.assertIs(rtc.nvrtcGetErrorString.restype, ctypes.c_char_p)
+                rtc.nvrtcCompileProgram.assert_not_called()
+
     @unittest.skipIf(not TEST_CUDA, "No CUDA")
     def test_compile_kernel(self):
         # Simple vector addition kernel

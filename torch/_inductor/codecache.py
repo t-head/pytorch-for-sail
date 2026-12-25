@@ -268,6 +268,22 @@ def _cuda_fatbin_command(
 ) -> list[str]:
     if not current_arch:
         current_arch = cuda_compile_utils._nvcc_arch_as_compile_option_or_raise()
+
+    is_sail = torch.version.sail is not None
+    if is_sail:
+        # SAIL: use hgcc --fatbin with native SAIL arch
+        if nvcc is None:
+            raise RuntimeError("CUDA/PPU compiler is required to build fatbin")
+        return [
+            *shlex.split(nvcc),
+            "--fatbin",
+            asm_file,
+            "-o",
+            cubin_file,
+            "--gpu-architecture="
+            + cuda_compile_utils._ppu_arch_from_cuda_arch(current_arch),
+        ]
+
     gencode_options = cuda_compile_utils._cuda_multi_arch_gencode_options(current_arch)
     if (
         fatbinary is not None
@@ -2578,6 +2594,8 @@ class CudaKernelParamCache:
         basename, _ = get_name_and_dir_from_output_file_path(bin_path)
 
         if config.aot_inductor.emit_multi_arch_kernel:
+            if bin_type == "cubin" and (getattr(torch.version, "ppu", None) or getattr(torch.version, "sail", None)):
+                raise RuntimeError("emit_multi_arch_kernel=True is not supported on PPU")
             # Distinct from the single-arch .hsaco the JIT pass reloads, so
             # the multi-arch bundle doesn't clobber it.
             bin_type_to_ext = {
@@ -2601,8 +2619,10 @@ class CudaKernelParamCache:
             config.aot_inductor.emit_multi_arch_kernel
             or config.aot_inductor.package_cpp_only
         ):
-            # Allow ROCm single-arch to skip (asm=None OK), require for everything else
-            if torch.version.hip is None or (asm and asm_type):
+            # ROCm and SAIL single-arch binaries do not require assembly.
+            if (
+                bin_type != "cubin" or not (getattr(torch.version, "ppu", None) or getattr(torch.version, "sail", None))
+            ) and (torch.version.hip is None or (asm and asm_type)):
                 if not asm:
                     raise AssertionError("Missing kernel assembly code")
                 if not asm_type:
@@ -3494,8 +3514,13 @@ end
                     from concurrent.futures import ThreadPoolExecutor
 
                     nvcc = cuda_compile_utils._cuda_compiler()
-                    fatbinary = shutil.which("fatbinary")
-                    if nvcc is not None and (nvcc_dir := os.path.dirname(nvcc)):
+                    is_sail = torch.version.sail is not None
+                    fatbinary = None if is_sail else shutil.which("fatbinary")
+                    if (
+                        not is_sail
+                        and nvcc is not None
+                        and (nvcc_dir := os.path.dirname(nvcc))
+                    ):
                         candidate = os.path.join(nvcc_dir, "fatbinary")
                         if os.path.exists(candidate):
                             fatbinary = candidate
