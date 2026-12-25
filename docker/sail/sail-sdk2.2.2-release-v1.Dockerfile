@@ -1,4 +1,4 @@
-# PyTorch-for-SAIL 2.14.1 runtime environment on T-Head SAIL SDK v2.2.2 (hggcrt3).
+# PyTorch-for-SAIL 2.15.0 runtime environment on T-Head SAIL SDK v2.2.2 (hggcrt3).
 
 ARG BASE_IMAGE=download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210
 FROM ${BASE_IMAGE}
@@ -9,6 +9,9 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG ALIYUN_PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/
 ARG SAIL_PIP_INDEX=https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple
 
+# NOTE: the torch/torchvision entries stay at the last published 2.14.1
+# wheels as placeholders (the SAIL index has no 2.15.0 release yet); the
+# 2.15.0 wheel built from this tree must be force-reinstalled over them.
 ARG SAIL_PACKAGES="\
     triton==3.8.0+v0.1.0.sail2.2.0 \
     torch==2.14.1+v0.1.0.sail2.2.2 \
@@ -21,7 +24,7 @@ ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
 ARG PCCL_URL=https://download.t-head.cn/artifactory/ptgai-generic-release/COMM/v${PCCL_VERSION}/${PCCL_TARBALL}
 
 LABEL org.opencontainers.image.title="PyTorch-for-SAIL SDK v2.2.2 runtime" \
-      org.opencontainers.image.description="PyTorch-for-SAIL 2.14.1 with triton and PCCL ${PCCL_VERSION} (SAIL / hggcrt3)"
+      org.opencontainers.image.description="PyTorch-for-SAIL 2.15.0 with triton and PCCL ${PCCL_VERSION} (SAIL / hggcrt3)"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_BREAK_SYSTEM_PACKAGES=1 \

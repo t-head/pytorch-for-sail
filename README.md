@@ -76,7 +76,7 @@ Use the commands below for wheel-only builds. [`docker/sail/build-sail.sh`](dock
 The example uses Linux x86_64, Python 3.12, SAIL SDK v2.2.1, and PCCL v2.2.2 (hggcrt3, ubuntu2404). Start with the branch you want to build:
 
 ```bash
-git clone --recursive -b v2.14.1 https://github.com/t-head/pytorch-for-sail.git
+git clone --recursive -b v2.15.0 https://github.com/t-head/pytorch-for-sail.git
 cd pytorch-for-sail
 # For an existing checkout, initialize any missing submodules:
 # git submodule update --init --recursive
@@ -91,14 +91,14 @@ Use a compatible SDK image from the download portal, or build one with the optio
 
 ```bash
 docker build -f docker/sail/Dockerfile.sail-sdk2.2 \
-  -t pytorch-sail-buildenv:2.14.1-sdk2.2.1 \
+  -t pytorch-sail-buildenv:2.15.0-sdk2.2.1 \
   --build-arg BASE_IMAGE="<compatible-sdk-v2.2.0-hggcrt3-image>" \
   --build-arg SDK_RUN_URL="<sdk-v2.2.1-run-url>" \
   --build-arg PCCL_URL="<pccl-v2.2.2-package-url>" \
   "<empty-context-directory>"
 ```
 
-Use `pytorch-sail-buildenv:2.14.1-sdk2.2.1` as `PPU_IMAGE` below. See the Dockerfile for download and package-index options.
+Use `pytorch-sail-buildenv:2.15.0-sdk2.2.1` as `PPU_IMAGE` below. See the Dockerfile for download and package-index options.
 
 </details>
 
@@ -160,7 +160,7 @@ export PCCL_INCLUDE_DIR="$PCCL_HOME/include" PCCL_LIB_DIR="$PCCL_HOME/lib"
 # Build both architectures by default; choose ppu_10 or ppu_15 for just one.
 export PYTORCH_SAIL_ARCH="${PYTORCH_SAIL_ARCH:-ppu_10;ppu_15}"
 # Set the release version used in the wheel metadata and filename.
-export PYTORCH_VERSION=2.14.1 PYTORCH_BUILD_VERSION=2.14.1 PYTORCH_BUILD_NUMBER=0
+export PYTORCH_VERSION=2.15.0 PYTORCH_BUILD_VERSION=2.15.0 PYTORCH_BUILD_NUMBER=0
 # Disable Caffe2; set BUILD_TEST=0 to skip native C++ test binaries.
 export BUILD_CAFFE2=0 BUILD_TEST="${BUILD_TEST:-1}"
 # Limit concurrent compilation jobs to fit available CPU/RAM.
@@ -221,9 +221,9 @@ From the checkout root, check the wheel and install it only when wanted:
 
 ```bash
 # Optional: check archive integrity without installing the wheel.
-python3 -m zipfile -t ./dist/torch-2.14.1-cp312-cp312-linux_x86_64.whl
+python3 -m zipfile -t ./dist/torch-2.15.0-cp312-cp312-linux_x86_64.whl
 # Install only when needed, using the target environment's Python.
-python3 -m pip install ./dist/torch-2.14.1-cp312-cp312-linux_x86_64.whl
+python3 -m pip install ./dist/torch-2.15.0-cp312-cp312-linux_x86_64.whl
 ```
 
 To replace a same-version Torch installation, add `--force-reinstall`. Use `--no-deps` only when Python dependencies are already satisfied. Source the SDK/PCCL environment before importing Torch. Hardware execution also requires mapping all accelerator device nodes into the container.
