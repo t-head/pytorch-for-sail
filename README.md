@@ -73,7 +73,7 @@ Use the commands below for wheel-only builds. [`docker/sail/build-sail.sh`](dock
 
 #### Prepare the environment
 
-The example uses Linux x86_64, Python 3.12, SAIL SDK v2.2.2, and PCCL v2.2.3 (hggcrt3, ubuntu2404). Start with the branch you want to build:
+The example uses Linux x86_64, Python 3.12, SAIL SDK v2.2.2, and PCCL v2.3.0 (hggcrt3, ubuntu2404). Start with the branch you want to build:
 
 ```bash
 git clone --recursive -b v2.15.0 https://github.com/t-head/pytorch-for-sail.git
@@ -87,7 +87,7 @@ Use the SDK v2.2.2 image from the download portal, for example `download.t-head.
 <details>
 <summary>Optional: build an SDK environment image</summary>
 
-[`Dockerfile.sail-sdk2.2`](docker/sail/Dockerfile.sail-sdk2.2) installs the SDK and PCCL versions passed as build arguments (SDK v2.2.2 and PCCL v2.2.3 below) and the Python build dependencies. Supply an hggcrt3 base image and the package URLs from the T-Head Developer Center:
+[`Dockerfile.sail-sdk2.2`](docker/sail/Dockerfile.sail-sdk2.2) installs the SDK and PCCL versions passed as build arguments (SDK v2.2.2 and PCCL v2.3.0 below) and the Python build dependencies. Supply an hggcrt3 base image and the package URLs from the T-Head Developer Center:
 
 ```bash
 docker build -f docker/sail/Dockerfile.sail-sdk2.2 \
@@ -95,8 +95,8 @@ docker build -f docker/sail/Dockerfile.sail-sdk2.2 \
   --build-arg BASE_IMAGE="download.t-head.cn/docker_release/ppu:sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210" \
   --build-arg SDK_VERSION=2.2.2 \
   --build-arg SDK_RUN_URL="<sdk-v2.2.2-run-url>" \
-  --build-arg PCCL_VERSION=2.2.3 \
-  --build-arg PCCL_URL="<pccl-v2.2.3-package-url>" \
+  --build-arg PCCL_VERSION=2.3.0 \
+  --build-arg PCCL_URL="<pccl-v2.3.0-package-url>" \
   "<empty-context-directory>"
 ```
 
@@ -147,9 +147,9 @@ export PCCL_HOME="${PCCL_HOME:-/usr/local/pccl}"
 source "$PPU_SDK/envsetup.sh"
 
 # Download matching PCCL from the Developer Center if it is not installed.
-# SDK v2.2.2 example: pccl_hggcrt3_ubuntu2404-v2.2.3.tar.gz (contains pccl/).
+# SDK v2.2.2 example: pccl_hggcrt3_ubuntu2404-v2.3.0.tar.gz (contains pccl/).
 # Extract manually into the existing writable parent of PCCL_HOME; otherwise skip:
-# tar -xzf "/path/to/pccl_hggcrt3_ubuntu2404-v2.2.3.tar.gz" -C "$(dirname "$PCCL_HOME")"
+# tar -xzf "/path/to/pccl_hggcrt3_ubuntu2404-v2.3.0.tar.gz" -C "$(dirname "$PCCL_HOME")"
 source "$PCCL_HOME/envsetup.sh" release
 
 # SDK driver settings used by the validated build.
@@ -214,7 +214,7 @@ unset PYTHONPATH SKBUILD_EDITABLE_SKIP
 
 The wheel remains in `dist/` after the container exits. A same-name wheel can be overwritten, so preserve previous artifacts before rebuilding. No Torch installation occurs. CMake install messages refer to wheel staging, not the existing `site-packages`.
 
-The validated package used SDK `2.2.2-eda543`, PCCL 2.3.0 with the NCCL 2.30.4 compatibility wrapper, FlashAttention 2.7.2, and actlize 0.8.0. Wheel integrity, unpacked import, CPU forward/backward, and hardware smoke tests (matmul, both SDPA backends, two-device collectives) passed without changing the existing installation; the full hardware regression suite was not run.
+The validated package used SDK `2.2.2-eda543`, PCCL 2.3.0 (NCCL 2.30.4-compatible interface), FlashAttention 2.7.2, and actlize 0.8.0. Wheel integrity, unpacked import, CPU forward/backward, and hardware smoke tests (matmul, both SDPA backends, two-device collectives) passed without changing the existing installation; the full hardware regression suite was not run.
 
 #### Install a built wheel manually
 
