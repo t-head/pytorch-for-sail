@@ -1875,7 +1875,9 @@ if(USE_KINETO)
   # Kineto's unit tests need gtest, which only exists when BUILD_TEST is on.
   # The xpu backend is excluded because its tests compile SYCL device code
   # through an ExternalProject, which does not fit inside this build.
-  if(BUILD_TEST AND NOT KINETO_BACKEND STREQUAL "xpu")
+  # PPU SAIL: the hgpti CUPTI shim lacks the CUDA 12.8+/13 trace enums used by
+  # Kineto's in-tree tests, so skip building them regardless of BUILD_TEST.
+  if(BUILD_TEST AND NOT KINETO_BACKEND STREQUAL "xpu" AND NOT USE_SAIL)
     set(KINETO_BUILD_TESTS ON CACHE BOOL "" FORCE)
   else()
     set(KINETO_BUILD_TESTS OFF CACHE BOOL "" FORCE)

@@ -509,7 +509,8 @@ void bgemm_internal_cublas<float>(CUDABLAS_BGEMM_ARGTYPES(float)) {
   detail::cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
   BGEMM_CHECK_ARGVALUES(float);
   auto compute_type = CUBLAS_COMPUTE_32F;
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090
+#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090 && !defined(USE_PPU)
+  // PPU SAIL: acblasLt has no BF16x9 emulation compute type; keep plain FP32.
   if (useBF16x9()) {
     compute_type = CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
   }
@@ -1021,7 +1022,8 @@ void gemm_internal_cublas<float>(CUDABLAS_GEMM_ARGTYPES(float)) {
   detail::cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
   GEMM_CHECK_ARGVALUES(float);
   auto compute_type = CUBLAS_COMPUTE_32F;
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090
+#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090 && !defined(USE_PPU)
+  // PPU SAIL: acblasLt has no BF16x9 emulation compute type; keep plain FP32.
   if (useBF16x9()) {
     compute_type = CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
   }

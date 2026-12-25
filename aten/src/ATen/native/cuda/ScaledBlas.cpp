@@ -686,7 +686,9 @@ Tensor& _scaled_rowwise_ppu(
       : dense_aligned(out) ? out : at::empty({a.size(0), b.size(1)}, out.options());
   // Keep bias in FP32 until the final output conversion; do not use Lt's bias epilogue.
   _scaled_gemm(packed_a, packed_b, scale_a, scale_b,
-      ScalingType::RowWise, ScalingType::RowWise, std::nullopt, false, result);
+      ScalingType::RowWise, ScalingType::RowWise,
+      SwizzleType::NO_SWIZZLE, SwizzleType::NO_SWIZZLE,
+      std::nullopt, false, result);
   if (bias.has_value()) {
     result.add_(*bias);
   }

@@ -330,7 +330,8 @@ CublasLtTypeInfo<T, C_Dtype> getCublasLtTypeInfo() {
     if (fp32_precision == at::Float32Precision::TF32) {
       info.compute_type = CUBLAS_COMPUTE_32F_FAST_TF32;
     }
-#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090
+#if !defined(USE_ROCM) && defined(CUDA_VERSION) && CUDA_VERSION >= 12090 && !defined(USE_PPU)
+    // PPU SAIL: acblasLt has no BF16x9 emulation compute type; keep plain FP32.
     if (fp32_precision == at::Float32Precision::BF16X9 &&
         !at::NoTF32Guard::should_disable_fp32_reduced_precision()) {
       info.compute_type = CUBLAS_COMPUTE_32F_EMULATED_16BFX9;
