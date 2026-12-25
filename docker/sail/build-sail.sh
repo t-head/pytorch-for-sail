@@ -10,13 +10,13 @@
 #   ./docker/sail/build-sail.sh <output-dir> # out-of-place; converted tree at <output-dir>
 #
 # Overrides:
-#   IMAGE=...    build image (default pytorch-sail-buildenv:2.14.1-sdk2.2.1)
+#   IMAGE=...    build image (default pytorch-sail-buildenv:2.15.0-sdk2.2.1)
 #   MAX_JOBS=... parallel compile jobs (default 128)
 #
 # The wheel is written to dist/ in the converted tree.
 set -euo pipefail
 
-IMAGE="${IMAGE:-pytorch-sail-buildenv:2.14.1-sdk2.2.1}"
+IMAGE="${IMAGE:-pytorch-sail-buildenv:2.15.0-sdk2.2.1}"
 MAX_JOBS="${MAX_JOBS:-128}"
 SRC_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_DIR="${1:-}"
@@ -38,14 +38,14 @@ if [[ -n "$OUT_DIR" ]]; then
 cd /workspace/sail-build && python3 -m pip install . --no-build-isolation -v"
 fi
 
-docker run --rm --name sail-build-v2141 \
+docker run --rm --name sail-build-v2150 \
   "${MOUNT_ARGS[@]}" \
   -e MAX_JOBS="$MAX_JOBS" \
   "$IMAGE" \
   bash -lc 'source "$PPU_SDK/envsetup.sh" && source "$PCCL_HOME/envsetup.sh" release && '"$BUILD_CMD"
 
 if [[ -n "${OUT_DIR:-}" ]]; then
-  echo "Wheel: $OUT_DIR/dist/torch-2.14.1-*.whl"
+  echo "Wheel: $OUT_DIR/dist/torch-2.15.0-*.whl"
 else
-  echo "Wheel: $SRC_DIR/dist/torch-2.14.1-*.whl"
+  echo "Wheel: $SRC_DIR/dist/torch-2.15.0-*.whl"
 fi

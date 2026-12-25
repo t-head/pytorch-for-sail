@@ -28,7 +28,7 @@ export PCCL_INCLUDE_DIR="$PCCL_HOME/include" PCCL_LIB_DIR="$PCCL_HOME/lib"
 # Build both architectures by default; choose ppu_10 or ppu_15 for just one.
 export PYTORCH_SAIL_ARCH="${PYTORCH_SAIL_ARCH:-ppu_10;ppu_15}"
 # Set the release version used in the wheel metadata and filename.
-export PYTORCH_VERSION=2.14.1 PYTORCH_BUILD_VERSION=2.14.1 PYTORCH_BUILD_NUMBER=0
+export PYTORCH_VERSION=2.15.0 PYTORCH_BUILD_VERSION=2.15.0 PYTORCH_BUILD_NUMBER=0
 # Disable Caffe2; set BUILD_TEST=0 to skip native C++ test binaries.
 export BUILD_CAFFE2=0 BUILD_TEST="${BUILD_TEST:-1}"
 # Limit concurrent compilation jobs to fit available CPU/RAM.

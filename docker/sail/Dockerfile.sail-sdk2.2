@@ -1,5 +1,5 @@
 # Copyright (c) 2022-2026, T-HEAD (SHANGHAI) SEMICONDUCTOR CO., LTD.
-# PyTorch-for-SAIL 2.14.1 build environment on T-Head SAIL SDK v2.2.1 (hggcrt3).
+# PyTorch-for-SAIL 2.15.0 build environment on T-Head SAIL SDK v2.2.1 (hggcrt3).
 #
 # The base image ships SDK v2.2.0; this Dockerfile replaces it with SDK
 # v2.2.1 (a self-extracting .run installer) and upgrades PCCL to v2.2.2.
@@ -12,7 +12,7 @@
 #   # 1) build this environment image (small: base + apt/pip layers). The build
 #   #    context can be empty (this Dockerfile COPYs nothing); point docker at an
 #   #    empty dir so the multi-GB source tree is not streamed to the daemon.
-#   docker build -f Dockerfile.sail-sdk2.2 -t pytorch-sail-buildenv:2.14.1-sdk2.2.1 <empty-ctx-dir>
+#   docker build -f Dockerfile.sail-sdk2.2 -t pytorch-sail-buildenv:2.15.0-sdk2.2.1 <empty-ctx-dir>
 #
 #   # 2) run the two-stage sailify build documented in README.md; build-sail.sh
 #   #    (next to this file) wraps the same steps. Unlike 2.13, setup.py is a
@@ -25,17 +25,17 @@
 #   #    -e SAILIFY_OUTPUT_DIR=/workspace/sail-build, pass
 #   #    --output-dir "$SAILIFY_OUTPUT_DIR" to sailify, and cd there before the
 #   #    pip install. Tune MAX_JOBS to the host CPU/RAM.
-#   docker run --rm --name sail-build-v2141 \
+#   docker run --rm --name sail-build-v2150 \
 #     -v "$PWD":/workspace/pytorch \
 #     -e MAX_JOBS=128 \
-#     pytorch-sail-buildenv:2.14.1-sdk2.2.1 \
+#     pytorch-sail-buildenv:2.15.0-sdk2.2.1 \
 #     bash -lc 'source "$PPU_SDK/envsetup.sh" && source "$PCCL_HOME/envsetup.sh" release && \
 #               cd /workspace/pytorch && USE_SAIL=1 python3 -m tools.sailify && \
 #               python3 -m pip install . --no-build-isolation -v'
 #   # BUILD_TEST defaults to 1 (C++ test binaries included); add
 #   # `-e BUILD_TEST=0` for a lean build.
 #
-#   # wheel: dist/torch-2.14.1-*.whl in the converted tree (the source tree
+#   # wheel: dist/torch-2.15.0-*.whl in the converted tree (the source tree
 #   # for in-place builds).
 #
 # The base image ENTRYPOINT (/opt/t-head/entrypoint.sh) already sources the SDK
@@ -51,7 +51,7 @@
 # the host itself resolves the public address. In that case pin the public IP
 # with --add-host when building, e.g.:
 #   docker build --add-host <download-host>:$(getent hosts <download-host> | awk '{print $1}') \
-#     -f Dockerfile.sail-sdk2.2 -t pytorch-sail-buildenv:2.14.1-sdk2.2.1 <empty-ctx-dir>
+#     -f Dockerfile.sail-sdk2.2 -t pytorch-sail-buildenv:2.15.0-sdk2.2.1 <empty-ctx-dir>
 
 # The public PPU sdk2.2.0-hggcrt3 image (ubuntu24.04 + py312); the SDK layer
 # below replaces its bundled SDK with v2.2.1, so the base must ship the same
@@ -88,14 +88,14 @@ ARG PCCL_TARBALL=pccl_${PCCL_HGGCRT}_${PCCL_OS}-v${PCCL_VERSION}.tar.gz
 ARG PCCL_URL=<pccl-v2.2.2-package-url>
 
 LABEL org.opencontainers.image.title="PyTorch-for-SAIL SDK v2.2.1 build environment" \
-      org.opencontainers.image.description="Toolchain (SDK v2.2.1 + PCCL v2.2.2) and Python build deps to compile the PyTorch-for-SAIL 2.14.1 (SAIL / hggcrt3) wheel"
+      org.opencontainers.image.description="Toolchain (SDK v2.2.1 + PCCL v2.2.2) and Python build deps to compile the PyTorch-for-SAIL 2.15.0 (SAIL / hggcrt3) wheel"
 
 # SAIL native build defaults. PCCL is distributed separately from SDK v2.2 and
 # lives at /usr/local/pccl in this image (no nccl_wrapper: pure SAIL, no CUDA
 # compat layer). PYTORCH_SAIL_ARCH defaults to the dual-architecture mix.
 # USE_PCCL / USE_FLASH_ATTENTION / USE_MEM_EFF_ATTENTION / BUILD_TEST mirror
-# README's build. PYTORCH_BUILD_VERSION is 2.14.1, derived from version.txt
-# (2.14.1a0); it must match the tree's major version or the stable-ABI shim
+# README's build. PYTORCH_BUILD_VERSION is 2.15.0, derived from version.txt
+# (2.15.0a0); it must match the tree's major version or the stable-ABI shim
 # macros drift and the build fails. BUILD_TEST=1 also compiles the C++ test
 # binaries; set BUILD_TEST=0 for a lean build. MAX_JOBS=128 suits shared build
 # hosts; override per host.
@@ -111,8 +111,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     USE_FLASH_ATTENTION=1 \
     USE_MEM_EFF_ATTENTION=1 \
     PYTORCH_SAIL_ARCH="ppu_10;ppu_15" \
-    PYTORCH_VERSION=2.14.1 \
-    PYTORCH_BUILD_VERSION=2.14.1 \
+    PYTORCH_VERSION=2.15.0 \
+    PYTORCH_BUILD_VERSION=2.15.0 \
     PYTORCH_BUILD_NUMBER=0 \
     USE_DISTRIBUTED=1 \
     BUILD_CAFFE2=0 \
@@ -194,11 +194,11 @@ RUN set -eux; \
 
 # Python build deps. Mirrors requirements-build.txt minus cmake/ninja (APT
 # provides them), plus the runtime libs setup.py imports while building the
-# wheel. NOTE: PyTorch 2.14.1 adopts PEP 639 license-files, which requires
+# wheel. NOTE: PyTorch 2.15.0 adopts PEP 639 license-files, which requires
 # setuptools>=77.0.0,<82 and packaging>=24.2; the base image ships setuptools
 # 75.8.0 and no packaging, so both are installed/upgraded here.
 # scikit-build-core (>=1.0, the pyproject build backend) and spin are also
-# required by the 2.14.1 build chain.
+# required by the 2.15.0 build chain.
 #
 # The pip index defaults to the TUNA mirror: pypi.org itself is reachable, but
 # its wheel CDN (files.pythonhosted.org) stalls to ~14 kB/s on intranet build
@@ -229,7 +229,7 @@ RUN python3 -m pip install --no-cache-dir \
 # Fail fast if the SDK / PCCL layout, toolchain or PEP 639 build deps are not
 # as expected. The SDK version grep asserts the base image SDK (v2.2.0) was
 # successfully replaced by SDK v2.2.1; the setuptools/packaging version
-# assertions guard the 2.14.1 license-files requirement.
+# assertions guard the 2.15.0 license-files requirement.
 RUN source "${PPU_SDK}/envsetup.sh" >/dev/null \
     && source "${PCCL_HOME}/envsetup.sh" release >/dev/null \
     && echo "SDK: $(grep -E '^version:' ${PPU_SDK}/release.yaml)" \
