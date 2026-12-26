@@ -17,6 +17,7 @@ This project is a derivative work of PyTorch. The original PyTorch copyright and
 - [How It Works](#how-it-works)
 - [Zhenwu PPU Support and Optimizations](#zhenwu-ppu-support-and-optimizations)
 - [Installation](#installation)
+  - [Install the Prebuilt Wheel](#install-the-prebuilt-wheel)
   - [From Source](#from-source)
     - [Prepare the environment](#prepare-the-environment)
     - [Build a wheel without installing](#build-a-wheel-without-installing)
@@ -48,7 +49,7 @@ Distributed training uses PCCL, the collective communication library for the SAI
 
 ## Zhenwu PPU Support and Optimizations
 
-The current version runs on the SAIL SDK v2.2.x with the matching PCCL release.
+The current version runs on the SAIL SDK v2.2.x with the matching PCCL release; the validated combination is SAIL SDK v2.2.2 with PCCL v2.2.3.
 
 | Feature | Notes |
 | ------- | ----- |
@@ -61,11 +62,33 @@ The current version runs on the SAIL SDK v2.2.x with the matching PCCL release.
 
 ## Installation
 
+### Install the Prebuilt Wheel
+
+To use PyTorch-for-SAIL without building from source, install the released packages into an environment that provides the SAIL SDK v2.2.2 runtime (hggcrt3, Ubuntu 24.04, Python 3.12), such as a container started from the SDK image. The commands below were verified in `sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210`; Torch `2.14.1+v0.1.0.sail2.2.2`, torchvision `0.29.1+v0.1.0.sail2.2.2`, and Triton `3.8.0+v0.2.0.sail2.2.2` imported successfully afterward.
+
+The SAIL package index serves `torch` and `torchvision` only as sdist wrappers that require an existing Torch installation, so install the published wheels from `pypi_generic` directly and resolve their Python dependencies from a public index. `triton` installs from the SAIL package index:
+
+```bash
+# Load the SDK toolchain and runtime paths.
+source /usr/local/PPU_SDK/envsetup.sh
+
+# torch and torchvision: published wheels; Python dependencies come from the public index.
+python3 -m pip install \
+  --index-url https://mirrors.ustc.edu.cn/pypi/simple/ \
+  "https://download.t-head.cn/artifactory/pypi_generic/torch/2.14.1%2Bv0.1.0.sail2.2.2/torch-2.14.1+hggcrt3torch2.14.1ubuntu2404oe-cp312-cp312-linux_x86_64.whl" \
+  "https://download.t-head.cn/artifactory/pypi_generic/torchvision/0.29.1%2Bv0.1.0.sail2.2.2/torchvision-0.29.1+hggcrt3torch2.14.1ubuntu2404oe-cp312-cp312-linux_x86_64.whl"
+
+# triton: from the SAIL package index.
+HGGCRT_VERSION=hggcrt3 python3 -m pip install --no-deps \
+  --index-url https://download.t-head.cn/artifactory/api/pypi/pypi_index/simple \
+  "triton==3.8.0+v0.2.0.sail2.2.2"
+```
+
+The wheel file names are specific to hggcrt3 / Ubuntu 24.04 / CPython 3.12. If `download.t-head.cn` is not reachable from the default Docker bridge network (for example, HTTP 403), start the container with `--network host`. Source the SDK environment before importing Torch, and run with accelerator device access as described in [Install a built wheel manually](#install-a-built-wheel-manually). To modify the sources, continue with [From Source](#from-source).
+
 ### From Source
 
-Prepare the environment, build a wheel into `dist/`, then install it manually when needed. The build commands do not install Torch or rewrite the original checkout.
-
-Use the commands below for wheel-only builds. [`docker/sail/build-sail.sh`](docker/sail/build-sail.sh) still runs `pip install .` and is not a wheel-only helper.
+Prepare the environment, convert the checkout in place, build a wheel into `dist/`, then install it manually when needed. The build commands do not install Torch. The default flow rewrites the checkout; to keep it untouched, use the out-of-tree variant at the end of this section. To use the released wheel instead, see [Install the Prebuilt Wheel](#install-the-prebuilt-wheel).
 
 > Download the T-Head SAIL SDK from the [T-Head Developer Center](https://developer.t-head.cn/download/index.html).
 > For compatibility, this documentation retains references to `PPU_SDK`. `PPU_SDK` refers to
@@ -73,7 +96,7 @@ Use the commands below for wheel-only builds. [`docker/sail/build-sail.sh`](dock
 
 #### Prepare the environment
 
-The example uses Linux x86_64, Python 3.12, SAIL SDK v2.2.1, and PCCL v2.2.2 (hggcrt3, ubuntu2404). Start with the branch you want to build:
+The example uses Linux x86_64, Python 3.12, SAIL SDK v2.2.2, and PCCL v2.2.3 (hggcrt3, ubuntu2404). Start with the branch you want to build:
 
 ```bash
 git clone --recursive -b v2.14.1 https://github.com/t-head/pytorch-for-sail.git
@@ -82,25 +105,7 @@ cd pytorch-for-sail
 # git submodule update --init --recursive
 ```
 
-Use a compatible SDK image from the download portal, or build one with the optional Dockerfile instructions below. Replace quoted placeholders before running commands.
-
-<details>
-<summary>Optional: build an SDK environment image</summary>
-
-[`Dockerfile.sail-sdk2.2`](docker/sail/Dockerfile.sail-sdk2.2) installs SDK v2.2.1, PCCL v2.2.2, and Python build dependencies. Supply a compatible SDK v2.2.0/hggcrt3 base image and official package URLs:
-
-```bash
-docker build -f docker/sail/Dockerfile.sail-sdk2.2 \
-  -t pytorch-sail-buildenv:2.14.1-sdk2.2.1 \
-  --build-arg BASE_IMAGE="<compatible-sdk-v2.2.0-hggcrt3-image>" \
-  --build-arg SDK_RUN_URL="<sdk-v2.2.1-run-url>" \
-  --build-arg PCCL_URL="<pccl-v2.2.2-package-url>" \
-  "<empty-context-directory>"
-```
-
-Use `pytorch-sail-buildenv:2.14.1-sdk2.2.1` as `PPU_IMAGE` below. See the Dockerfile for download and package-index options.
-
-</details>
+Use a compatible SDK image from the download portal. Replace quoted placeholders before running commands.
 
 From the checkout root, start the container. Compilation does not need accelerator device mapping.
 
@@ -109,27 +114,32 @@ From the checkout root, start the container. Compilation does not need accelerat
 # docker load -i "<sdk-image-archive.tar>"
 export PPU_IMAGE="<local-sail-sdk-image>"
 docker run -it --rm -v "$PWD":/workspace/pytorch -w /workspace/pytorch \
+  -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
+  -e GIT_CONFIG_VALUE_0=/workspace/pytorch \
   --entrypoint /bin/bash "$PPU_IMAGE"
 ```
 
-Run the remaining build commands inside this container. If Python build dependencies are missing, install them first; skip this when using the prepared environment image:
+Run the remaining build commands inside this container. The `safe.directory` variables trust only the mounted checkout for this container process and avoid Git `dubious ownership` errors when the host user differs from the container user.
+
+Install the Python build dependencies next. The SDK base image does not include CMake; the command below adds CMake 3.31.10, matching the SAIL CI configuration:
 
 ```bash
-python3 -m pip install "setuptools>=77.0.3,<82" "scikit-build-core>=1.0" wheel \
+python3 -m pip install --index-url https://mirrors.ustc.edu.cn/pypi/simple/ \
+  "cmake==3.31.10" ninja "setuptools>=77.0.3,<82" "scikit-build-core>=1.0" wheel \
   "packaging>=24.2" pyyaml numpy requests six "typing-extensions>=4.15.0" \
   "sympy>=1.13.3" "networkx>=2.5.1" jinja2 "fsspec>=0.8.5" filelock \
   "optree>=0.13.0"
 ```
 
-Also ensure CMake >=3.27, Ninja, a C/C++ compiler, Git, and `patch` are available. This prepares the environment; it does not install the Torch wheel.
+Also ensure a C/C++ compiler, Git, and `patch` are available. This prepares the environment; it does not install the Torch wheel.
 
 #### Build a wheel without installing
 
-Run these steps in the same Bash shell, starting at the checkout root. Source conversion and compilation use a fresh directory outside the checkout; the wheel is written directly to the checkout's `dist/`.
+Run these steps in the same Bash shell, starting at the checkout root. The default flow converts the checkout in place, which is what `tools.sailify` does when `--output-dir` is omitted; the wheel is written to the checkout's `dist/`. The conversion rewrites files across the checkout, including the `third_party` submodules, so use a checkout you are willing to have rewritten.
 
 Local storage is recommended for the checkout and its initialized submodules. If copying from network storage is slow, prepare a complete checkout on local storage before starting these steps.
 
-**1. Configure the build.** Keep `TMPDIR` on local storage outside the checkout, with enough space for the converted tree and native build.
+**1. Configure the build.** The native build writes to `build/` inside the checkout, so make sure the checkout has enough free space.
 
 ```bash
 # Stop on command failures, including failures inside pipelines.
@@ -143,10 +153,11 @@ export PPU_SDK="${PPU_SDK:-/usr/local/PPU_SDK}"
 export PCCL_HOME="${PCCL_HOME:-/usr/local/pccl}"
 source "$PPU_SDK/envsetup.sh"
 
-# Download matching PCCL from the Developer Center if it is not installed.
-# SDK v2.2.1 example: pccl_hggcrt3_ubuntu2404-v2.2.2.tar.gz (contains pccl/).
-# Extract manually into the existing writable parent of PCCL_HOME; otherwise skip:
-# tar -xzf "/path/to/pccl_hggcrt3_ubuntu2404-v2.2.2.tar.gz" -C "$(dirname "$PCCL_HOME")"
+# The SDK v2.2.2 base image already includes PCCL v2.2.3; otherwise download the
+# matching PCCL package from the Developer Center, for example
+# pccl_hggcrt3_ubuntu2404-v2.2.3.tar.gz (contains pccl/), and extract it into
+# the existing writable parent of PCCL_HOME; otherwise skip:
+# tar -xzf "/path/to/pccl_hggcrt3_ubuntu2404-v2.2.3.tar.gz" -C "$(dirname "$PCCL_HOME")"
 source "$PCCL_HOME/envsetup.sh" release
 
 # SDK driver settings used by the validated build.
@@ -172,29 +183,22 @@ unset BUILD_PYTHON_ONLY PYTORCH_EXTRA_INSTALL_REQUIREMENTS
 # Pass the selected architecture list to CMake.
 export CMAKE_ARGS="-DPYTORCH_SAIL_ARCH=$PYTORCH_SAIL_ARCH"
 
-# Use a fresh conversion/build directory to avoid stale CMake cache settings.
-BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pytorch-sail-wheel.XXXXXX")"
-export BUILD_ROOT
-export SAILIFY_OUTPUT_DIR="$BUILD_ROOT/sail"
 # Save the wheel in the mounted checkout so it survives container removal.
 export WHEELHOUSE="$REPO_ROOT/dist"
 ```
 
 Set `MAX_JOBS`, `PYTORCH_SAIL_ARCH`, or `BUILD_TEST` before step 1 to override defaults. Adjust the `unset` lines if you intentionally use custom settings. Do not reuse an old `build/` after changing architecture or SDK.
 
-**2. Convert and build.** Build from the converted tree, leaving the original checkout unchanged.
+**2. Convert and build in place.** The conversion rewrites this checkout; build from the same directory.
 
 ```bash
 # Bypass existing editable-install redirects during code generation.
 export SKBUILD_EDITABLE_SKIP="$(python3 -c 'import os,sys; print(os.pathsep.join(str(f.path) for f in sys.meta_path if getattr(f, "path", None)))')"
-# Convert into a separate tree and include SAIL compatibility headers.
+# Convert the checkout in place and include SAIL compatibility headers.
 cd "$REPO_ROOT"
 export PYTHONPATH="$REPO_ROOT"
-python3 -m tools.sailify --output-dir "$SAILIFY_OUTPUT_DIR" --inject-compat-include
+python3 -m tools.sailify --inject-compat-include
 
-# Compile the converted sources, not the original CUDA sources.
-cd "$SAILIFY_OUTPUT_DIR"
-export PYTHONPATH="$SAILIFY_OUTPUT_DIR"
 # Fail if code generation imports torchgen from a different source tree.
 python3 -c 'import pathlib,torchgen.aoti.fallback_ops as m; p=pathlib.Path(m.__file__).resolve(); print(p); p.relative_to(pathlib.Path.cwd().resolve())'
 mkdir -p "$WHEELHOUSE"
@@ -204,14 +208,35 @@ mkdir -p "$WHEELHOUSE"
 python3 -m pip wheel . -v --no-build-isolation --no-deps --no-cache-dir \
   --wheel-dir "$WHEELHOUSE"
 
-# Return to the checkout and clear temporary import overrides.
+unset PYTHONPATH SKBUILD_EDITABLE_SKIP
+```
+
+The wheel remains in `dist/` after the container exits. A same-name wheel can be overwritten, so preserve previous artifacts before rebuilding. No Torch installation occurs. CMake install messages refer to wheel staging, not the existing `site-packages`. The converted files show up in `git status`; clone again if you need the original sources back.
+
+**Variant: convert out of tree.** To leave the checkout untouched, replace step 2 with the following. Keep `TMPDIR` on local storage with enough space for the converted tree and native build:
+
+```bash
+BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pytorch-sail-wheel.XXXXXX")"
+export SAILIFY_OUTPUT_DIR="$BUILD_ROOT/sail"
+export SKBUILD_EDITABLE_SKIP="$(python3 -c 'import os,sys; print(os.pathsep.join(str(f.path) for f in sys.meta_path if getattr(f, "path", None)))')"
+# Convert into a separate tree and include SAIL compatibility headers.
+cd "$REPO_ROOT"
+export PYTHONPATH="$REPO_ROOT"
+python3 -m tools.sailify --output-dir "$SAILIFY_OUTPUT_DIR" --inject-compat-include
+
+# Compile the converted sources, not the original CUDA sources.
+cd "$SAILIFY_OUTPUT_DIR"
+export PYTHONPATH="$SAILIFY_OUTPUT_DIR"
+python3 -c 'import pathlib,torchgen.aoti.fallback_ops as m; p=pathlib.Path(m.__file__).resolve(); print(p); p.relative_to(pathlib.Path.cwd().resolve())'
+mkdir -p "$WHEELHOUSE"
+python3 -m pip wheel . -v --no-build-isolation --no-deps --no-cache-dir \
+  --wheel-dir "$WHEELHOUSE"
+
 cd "$REPO_ROOT"
 unset PYTHONPATH SKBUILD_EDITABLE_SKIP
 ```
 
-The wheel remains in `dist/` after the container exits. A same-name wheel can be overwritten, so preserve previous artifacts before rebuilding. No Torch installation occurs. CMake install messages refer to wheel staging, not the existing `site-packages`.
-
-The validated package used SDK `2.2.1-184ee6`, PCCL 2.2.2, FlashAttention 2.7.2, and actlize 0.8.0. Wheel integrity and unpacked import/CPU smoke passed without changing the existing installation; hardware regression tests were not run.
+The validated package was built with the out-of-tree variant. It used SAIL SDK v2.2.2 (`sdk2.2.2-hggcrt3-ubuntu24.04-py312-20261210`), PCCL 2.2.3, CMake 3.31.10, FlashAttention 2.7.2, and actlize 0.8.0. Wheel integrity, unpacked import/CPU smoke, and the Getting Started example on Zhenwu 810E passed; full hardware regression tests were not run.
 
 #### Install a built wheel manually
 
@@ -226,7 +251,7 @@ python3 -m zipfile -t ./dist/torch-2.14.1-cp312-cp312-linux_x86_64.whl
 python3 -m pip install ./dist/torch-2.14.1-cp312-cp312-linux_x86_64.whl
 ```
 
-To replace a same-version Torch installation, add `--force-reinstall`. Use `--no-deps` only when Python dependencies are already satisfied. Source the SDK/PCCL environment before importing Torch. Hardware execution also requires mapping all accelerator device nodes into the container.
+To replace a same-version Torch installation, add `--force-reinstall`. Use `--no-deps` only when Python dependencies are already satisfied. Source the SDK/PCCL environment before importing Torch. Hardware execution requires accelerator device access; the validated run used a container started with `--privileged` (mapping device nodes alone was not sufficient).
 
 ---
 
