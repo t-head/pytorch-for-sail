@@ -397,7 +397,9 @@ def _nvrtc_compile(
     # Helper: check NVRTC errors
     def check_nvrtc(result: int) -> None:
         if result != NVRTC_SUCCESS:
-            if getattr(torch.version, "ppu", None):
+            # SAIL builds record torch.version.sail instead of torch.version.ppu,
+            # and libhgrtc.so is loaded under the nvrtc names.
+            if getattr(torch.version, "ppu", None) or _is_sail_mode():
                 libnvrtc.nvrtcGetErrorString.argtypes = [ctypes.c_int]
                 libnvrtc.nvrtcGetErrorString.restype = ctypes.c_char_p
                 err_str = libnvrtc.nvrtcGetErrorString(result)
