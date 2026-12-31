@@ -1,0 +1,113 @@
+name: SAIL PPU PR checks
+
+on:
+  pull_request:
+    # Observe retargets away from v2.* too, to cancel stale hardware work.
+    types: [opened, synchronize, reopened, ready_for_review, edited, converted_to_draft, closed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  # Metadata-only edits must not cancel either running or pending real checks.
+  group: ${{ github.event.action == 'edited' && github.event.changes.base.ref.from == '' && format('sail-ppu-pr-metadata-{0}', github.run_id) || format('sail-ppu-pr-{0}', github.event.number || github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: ${{ ((contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true') && 'Classify PPU changes' || 'Classify PPU changes (not applicable)' }}
+    if: ${{ (contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_ppu: ${{ steps.paths.outputs.run_ppu }}
+    steps:
+      - name: Detect PPU-sensitive files
+        id: paths
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const docOnly = (path) => typeof path === 'string' && path !== '' &&
+              !path.startsWith('.ci/') && !path.startsWith('.github/workflows/') &&
+              (/(?:^|\/)README(?:\.(?:md|markdown|rst|txt))?$/i.test(path) ||
+               /^docs\/.+\.(?:md|markdown|rst)$/i.test(path));
+            // A source-path allowlist can miss transitive build inputs. In particular,
+            // tools/sailify, tools/metadata, requirements*.txt, .gitmodules,
+            // .ci/docker/requirements-ci.txt, version.txt and benchmarks/gpt_fast
+            // are used by the two boards. Only explicitly documentation-only changes skip.
+            const isCurrent = (current) => current.state === 'open' &&
+              current.draft === false && current.merged !== true &&
+              current.head.sha === pr.head.sha && current.base.ref === pr.base.ref &&
+              current.base.ref.startsWith('v2.');
+            const getCurrent = async () => (await github.rest.pulls.get({
+              ...context.repo, pull_number: pr.number,
+            })).data;
+            const before = await getCurrent();
+            if (!isCurrent(before)) {
+              core.setFailed('PR state or revision changed; PPU checks deferred');
+              return;
+            }
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo, pull_number: pr.number, per_page: 100,
+            });
+            const current = await getCurrent();
+            if (!isCurrent(current) || current.base.sha !== before.base.sha) {
+              core.setFailed('PR state or revision changed; PPU checks deferred');
+              return;
+            }
+            // Fail closed for incomplete file enumeration; renames check both paths.
+            const run = files.length !== pr.changed_files ||
+              files.length !== current.changed_files ||
+              files.some(file => !docOnly(file.filename) ||
+                (file.status === 'renamed' && !docOnly(file.previous_filename)) ||
+                (file.previous_filename != null && !docOnly(file.previous_filename)));
+            core.setOutput('run_ppu', String(run));
+
+  ppu-810e:
+    name: ${{ ((contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true') && 'Zhenwu 810E' || 'Zhenwu 810E (not applicable)' }}
+    needs: classify
+    if: ${{ (contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' && needs.classify.outputs.run_ppu == 'true' }}
+    uses: ./.github/workflows/zhenwu-810e-ci.yml
+
+  ppu-m890:
+    name: ${{ ((contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true') && 'Zhenwu M890P' || 'Zhenwu M890P (not applicable)' }}
+    needs: classify
+    if: ${{ (contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' && needs.classify.outputs.run_ppu == 'true' }}
+    uses: ./.github/workflows/zhenwu-m890-ci.yml
+
+  gate:
+    name: ${{ ((contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true') && 'SAIL PPU CI gate' || 'SAIL PPU CI gate (not applicable)' }}
+    needs: [classify, ppu-810e, ppu-m890]
+    if: ${{ always() && (contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')) && startsWith(github.event.pull_request.base.ref, 'v2.') && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the selected PPU checks
+        env:
+          CLASSIFY: ${{ needs.classify.result }}
+          RUN_PPU: ${{ needs.classify.outputs.run_ppu }}
+          BOARD_810: ${{ needs.ppu-810e.result }}
+          BOARD_890: ${{ needs.ppu-m890.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CLASSIFY" != success ]; then
+            echo "::error::Unable to classify the pull request"
+            exit 1
+          fi
+          case "$RUN_PPU" in
+            true)
+              test "$BOARD_810" = success
+              test "$BOARD_890" = success
+              ;;
+            false)
+              test "$BOARD_810" = skipped
+              test "$BOARD_890" = skipped
+              ;;
+            *)
+              echo "::error::Missing or invalid classification"
+              exit 1
+              ;;
+          esac

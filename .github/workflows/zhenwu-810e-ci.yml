@@ -1,19 +1,7 @@
 name: zhenwu-810e-ci
 
 on:
-  pull_request:
-    branches:
-      - 'v2.*'
-    paths:
-      - 'aten/**'
-      - 'torch/**'
-      - 'c10/**'
-      - 'torchgen/**'
-      - 'setup.py'
-      - 'third_party/**'
-      - '.ci/ppu/**'
-      - '.github/workflows/zhenwu-810e-ci.yml'
-      - '.github/workflows/_zhenwu_build.yml'
+  workflow_call:
   push:
     branches:
       - 'v2.*'
@@ -30,7 +18,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: zhenwu-810e-ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 permissions:
