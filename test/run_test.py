@@ -1694,6 +1694,7 @@ def parse_args():
         "--upload-artifacts-while-running",
         action="store_true",
         default=IS_CI,
+        help="Upload test artifacts unless PYTORCH_TEST_DISABLE_ARTIFACT_UPLOAD=1.",
     )
 
     group = parser.add_mutually_exclusive_group()
@@ -1709,6 +1710,8 @@ def parse_args():
     )
 
     args, extra = parser.parse_known_args()
+    if os.getenv("PYTORCH_TEST_DISABLE_ARTIFACT_UPLOAD") == "1":
+        args.upload_artifacts_while_running = False
     if "--" in extra:
         extra.remove("--")
     args.additional_args = extra

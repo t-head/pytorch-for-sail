@@ -114,6 +114,8 @@ def get_pr_number() -> int | None:
 
 @cache
 def get_merge_base() -> str:
+    if base_sha := os.environ.get("TD_PR_BASE_SHA"):
+        return _git_merge_base(base_sha)
     pr_number = get_pr_number()
     if pr_number is not None:
         return _get_pr_merge_base(_get_pr_info(pr_number))
@@ -143,7 +145,7 @@ def query_changed_files() -> list[str]:
         if proc.returncode != 0:
             raise RuntimeError("Unable to get changed files")
     except (subprocess.CalledProcessError, RuntimeError):
-        if pr_number is None:
+        if pr_number is None or os.environ.get("TD_PR_BASE_SHA"):
             raise
         lines = _query_changed_files_from_github(pr_number)
         print(f"Changed files from GitHub: {lines}")
@@ -196,6 +198,10 @@ def get_git_commit_info() -> str:
 @cache
 def get_issue_or_pr_body(number: int) -> str:
     """Gets the body of an issue or PR"""
+    if os.environ.get("TD_PR_BASE_SHA"):
+        endpoint = "pulls" if number == get_pr_number() else "issues"
+        info = cast(dict[str, str | None], _github_api_json(f"{endpoint}/{number}"))
+        return info.get("body") or ""
     github_token = os.environ.get("GITHUB_TOKEN")
     headers = {
         "Accept": "application/vnd.github.v3+json",

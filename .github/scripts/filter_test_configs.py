@@ -82,6 +82,7 @@ def parse_args() -> Any:
     )
     parser.add_argument("--pr-number", type=str, help="the pull request number")
     parser.add_argument("--tag", type=str, help="the associated tag if it exists")
+    parser.add_argument("--repo-local", action="store_true", help="Skip upstream job and issue policy")
     parser.add_argument(
         "--event-name",
         type=str,
@@ -102,7 +103,7 @@ def parse_args() -> Any:
 
 
 @cache
-def get_pr_info(pr_number: int) -> dict[str, Any]:
+def get_pr_info(pr_number: int, repo_local: bool = False) -> dict[str, Any]:
     """
     Dynamically get PR information
     """
@@ -115,11 +116,17 @@ def get_pr_info(pr_number: int) -> dict[str, Any]:
         "Accept": "application/vnd.github.v3+json",
         "Authorization": f"token {github_token}",
     }
+    endpoint = "pulls" if repo_local else "issues"
     json_response: dict[str, Any] = download_json(
-        url=f"{pytorch_github_api}/issues/{pr_number}",
+        url=f"{pytorch_github_api}/{endpoint}/{pr_number}",
         headers=headers,
     )
 
+    if repo_local and (
+        not isinstance(json_response, dict)
+        or not isinstance(json_response.get("labels"), list)
+    ):
+        sys.exit(f"Could not read labels for {pytorch_repo} PR #{pr_number}")
     if not json_response:
         warnings.warn(f"Failed to get the labels for #{pr_number}")
         return {}
@@ -127,11 +134,11 @@ def get_pr_info(pr_number: int) -> dict[str, Any]:
     return json_response
 
 
-def get_labels(pr_number: int) -> set[str]:
+def get_labels(pr_number: int, repo_local: bool = False) -> set[str]:
     """
     Dynamically get the latest list of labels from the pull request
     """
-    pr_info = get_pr_info(pr_number)
+    pr_info = get_pr_info(pr_number, repo_local)
     return {
         label.get("name") for label in pr_info.get("labels", []) if label.get("name")
     }
@@ -530,30 +537,32 @@ def perform_misc_tasks(
     pr_body: str,
     branch: str | None = None,
     tag: str | None = None,
+    repo_local: bool = False,
 ) -> None:
     """
     In addition to apply the filter logic, the script also does the following
     misc tasks to set keep-going and is-unstable variables
     """
-    set_output(
-        "keep-going",
-        branch == MAIN_BRANCH
-        or bool(tag and re.match(r"^trunk/[a-f0-9]{40}$", tag))
-        # Pattern for tags created via manual run on HUD
-        or bool(tag and re.match(r"^ciflow/[^/]+/[a-f0-9]{40}$", tag))
-        or check_for_setting(labels, pr_body, "keep-going"),
-    )
-    set_output(
-        "ci-verbose-test-logs",
-        check_for_setting(labels, pr_body, "ci-verbose-test-logs"),
-    )
-    set_output(
-        "ci-test-showlocals", check_for_setting(labels, pr_body, "ci-test-showlocals")
-    )
-    set_output(
-        "ci-no-test-timeout", check_for_setting(labels, pr_body, "ci-no-test-timeout")
-    )
-    set_output("ci-no-td", check_for_setting(labels, pr_body, "ci-no-td"))
+    test_options = {
+        setting: check_for_setting(labels, pr_body, setting)
+        for setting in (
+            "keep-going",
+            "ci-verbose-test-logs",
+            "ci-test-showlocals",
+            "ci-no-test-timeout",
+            "ci-no-td",
+        )
+    }
+    if repo_local:
+        set_output("test-options", json.dumps(test_options))
+    else:
+        test_options["keep-going"] |= (
+            branch == MAIN_BRANCH
+            or bool(tag and re.match(r"^trunk/[a-f0-9]{40}$", tag))
+            or bool(tag and re.match(r"^ciflow/[^/]+/[a-f0-9]{40}$", tag))
+        )
+    for setting, enabled in test_options.items():
+        set_output(setting, enabled)
     # Only relevant for the one linux distributed cuda job, delete this when TD
     # is rolled out completely
     set_output(
@@ -577,7 +586,10 @@ def perform_misc_tasks(
         is_unstable,
     )
 
-    set_output("reenabled-issues", ",".join(get_reenabled_issues(pr_body=pr_body)))
+    set_output(
+        "reenabled-issues",
+        "" if repo_local else ",".join(get_reenabled_issues(pr_body=pr_body)),
+    )
 
 
 def main() -> None:
@@ -603,7 +615,7 @@ def main() -> None:
     labels = set()
     if pr_number:
         # If a PR number is set, query all the labels from that PR
-        labels = get_labels(int(pr_number))
+        labels = get_labels(int(pr_number), args.repo_local)
         # Then filter the test matrix and keep only the selected ones
         filtered_test_matrix = filter(test_matrix, labels)
 
@@ -614,7 +626,7 @@ def main() -> None:
             pr_number = m.group("pr_number")
 
             # The PR number can also come from the tag in ciflow tag event
-            labels = get_labels(int(pr_number))
+            labels = get_labels(int(pr_number), args.repo_local)
             # Filter the test matrix and keep only the selected ones
             filtered_test_matrix = filter(test_matrix, labels)
 
@@ -641,7 +653,12 @@ def main() -> None:
         # not on every periodically scheduled job.
         filtered_test_matrix = set_periodic_modes(filtered_test_matrix, args.job_name)
 
-    if args.workflow and args.job_name and args.branch not in EXCLUDED_BRANCHES:
+    if (
+        not args.repo_local
+        and args.workflow
+        and args.job_name
+        and args.branch not in EXCLUDED_BRANCHES
+    ):
         # If both workflow and job name are available, we will check if the current job
         # is disabled and remove it and all its dependants from the test matrix
         filtered_test_matrix = remove_disabled_jobs(
@@ -652,7 +669,9 @@ def main() -> None:
             args.workflow, args.job_name, filtered_test_matrix
         )
 
-    pr_body = get_pr_info(int(pr_number)).get("body", "") if pr_number else ""
+    pr_body = (
+        get_pr_info(int(pr_number), args.repo_local).get("body") or "" if pr_number else ""
+    )
 
     # Fail the workflow for PRs sitting on top of a long ghstack: those PRs
     # will need to be retested once everything underneath lands, so running
@@ -660,7 +679,8 @@ def main() -> None:
     # that the missing signal is visible and pytorchbot won't merge the PR
     # against stale CI results -- the author must rebase to re-trigger CI.
     if (
-        pr_number
+        not args.repo_local
+        and pr_number
         and "ciflow/trunk" not in labels
         and get_ghstack_below_count(pr_body) >= GHSTACK_BELOW_SKIP_THRESHOLD
     ):
@@ -680,6 +700,7 @@ def main() -> None:
         pr_body=pr_body if pr_body else "",
         branch=args.branch,
         tag=tag,
+        repo_local=args.repo_local,
     )
 
     # Set the filtered test matrix as the output
