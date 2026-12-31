@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - 'v2.*'
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
 
 permissions:
   contents: read
@@ -17,6 +18,7 @@ concurrency:
 jobs:
   classify:
     name: Classify PPU changes
+    if: ${{ toJSON(github.event.pull_request.draft) == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -47,19 +49,19 @@ jobs:
   ppu-810e:
     name: Zhenwu 810E
     needs: classify
-    if: needs.classify.outputs.run_ppu == 'true'
+    if: ${{ toJSON(github.event.pull_request.draft) == 'false' && needs.classify.outputs.run_ppu == 'true' }}
     uses: ./.github/workflows/zhenwu-810e-ci.yml
 
   ppu-m890:
     name: Zhenwu M890P
     needs: classify
-    if: needs.classify.outputs.run_ppu == 'true'
+    if: ${{ toJSON(github.event.pull_request.draft) == 'false' && needs.classify.outputs.run_ppu == 'true' }}
     uses: ./.github/workflows/zhenwu-m890-ci.yml
 
   gate:
     name: SAIL PPU CI gate
     needs: [classify, ppu-810e, ppu-m890]
-    if: ${{ always() }}
+    if: ${{ always() && toJSON(github.event.pull_request.draft) == 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
