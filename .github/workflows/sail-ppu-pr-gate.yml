@@ -1,0 +1,89 @@
+name: SAIL PPU PR checks
+
+on:
+  pull_request:
+    branches:
+      - 'v2.*'
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+concurrency:
+  group: sail-ppu-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: Classify PPU changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_ppu: ${{ steps.paths.outputs.run_ppu }}
+    steps:
+      - name: Detect PPU-sensitive files
+        id: paths
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo, pull_number: pr.number, per_page: 100,
+            });
+            const relevant = (path) => Boolean(path) && (
+              /^(aten|torch|c10|torchgen|third_party|test|cmake)\//.test(path) ||
+              path.startsWith('.ci/ppu/') ||
+              /^(setup\.py|CMakeLists\.txt|pyproject\.toml)$/.test(path) ||
+              /^\.github\/workflows\/(zhenwu-810e-ci|zhenwu-m890-ci|_zhenwu_build|sail-ppu-pr-gate)\.yml$/.test(path)
+            );
+            // Fail closed for incomplete file enumeration; renames check both paths.
+            const run = files.length !== pr.changed_files ||
+              files.some(file => relevant(file.filename) || relevant(file.previous_filename));
+            core.setOutput('run_ppu', String(run));
+
+  ppu-810e:
+    name: Zhenwu 810E
+    needs: classify
+    if: needs.classify.outputs.run_ppu == 'true'
+    uses: ./.github/workflows/zhenwu-810e-ci.yml
+
+  ppu-m890:
+    name: Zhenwu M890P
+    needs: classify
+    if: needs.classify.outputs.run_ppu == 'true'
+    uses: ./.github/workflows/zhenwu-m890-ci.yml
+
+  gate:
+    name: SAIL PPU CI gate
+    needs: [classify, ppu-810e, ppu-m890]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the selected PPU checks
+        env:
+          CLASSIFY: ${{ needs.classify.result }}
+          RUN_PPU: ${{ needs.classify.outputs.run_ppu }}
+          BOARD_810: ${{ needs.ppu-810e.result }}
+          BOARD_890: ${{ needs.ppu-m890.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CLASSIFY" != success ]; then
+            echo "::error::Unable to classify the pull request"
+            exit 1
+          fi
+          case "$RUN_PPU" in
+            true)
+              test "$BOARD_810" = success
+              test "$BOARD_890" = success
+              ;;
+            false)
+              test "$BOARD_810" = skipped
+              test "$BOARD_890" = skipped
+              ;;
+            *)
+              echo "::error::Missing or invalid classification"
+              exit 1
+              ;;
+          esac
