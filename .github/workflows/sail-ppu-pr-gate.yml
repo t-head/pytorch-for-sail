@@ -4,7 +4,7 @@ on:
   pull_request:
     branches:
       - 'v2.*'
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, closed]
 
 permissions:
   contents: read
@@ -12,13 +12,13 @@ permissions:
   actions: read
 
 concurrency:
-  group: sail-ppu-pr-${{ github.event.pull_request.number }}
+  group: sail-ppu-pr-${{ github.event.number || github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   classify:
     name: Classify PPU changes
-    if: ${{ toJSON(github.event.pull_request.draft) == 'false' }}
+    if: ${{ contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -41,6 +41,17 @@ jobs:
               /^(setup\.py|CMakeLists\.txt|pyproject\.toml)$/.test(path) ||
               /^\.github\/workflows\/(zhenwu-810e-ci|zhenwu-m890-ci|_zhenwu_build|sail-ppu-pr-gate)\.yml$/.test(path)
             );
+            // Recheck live PR state and revision immediately before selecting hardware jobs.
+            // A superseded or no-longer-eligible PR must not consume PPU resources.
+            const { data: current } = await github.rest.pulls.get({
+              ...context.repo, pull_number: pr.number,
+            });
+            if (current.state !== 'open' || current.draft !== false ||
+                current.merged === true || current.head.sha !== pr.head.sha ||
+                current.base.ref !== pr.base.ref) {
+              core.setFailed('PR state or revision changed; PPU checks deferred');
+              return;
+            }
             // Fail closed for incomplete file enumeration; renames check both paths.
             const run = files.length !== pr.changed_files ||
               files.some(file => relevant(file.filename) || relevant(file.previous_filename));
@@ -49,19 +60,19 @@ jobs:
   ppu-810e:
     name: Zhenwu 810E
     needs: classify
-    if: ${{ toJSON(github.event.pull_request.draft) == 'false' && needs.classify.outputs.run_ppu == 'true' }}
+    if: ${{ contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' && needs.classify.outputs.run_ppu == 'true' }}
     uses: ./.github/workflows/zhenwu-810e-ci.yml
 
   ppu-m890:
     name: Zhenwu M890P
     needs: classify
-    if: ${{ toJSON(github.event.pull_request.draft) == 'false' && needs.classify.outputs.run_ppu == 'true' }}
+    if: ${{ contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' && needs.classify.outputs.run_ppu == 'true' }}
     uses: ./.github/workflows/zhenwu-m890-ci.yml
 
   gate:
     name: SAIL PPU CI gate
     needs: [classify, ppu-810e, ppu-m890]
-    if: ${{ always() && toJSON(github.event.pull_request.draft) == 'false' }}
+    if: ${{ always() && contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action) && github.event.pull_request.state == 'open' && toJSON(github.event.pull_request.draft) == 'false' && toJSON(github.event.pull_request.merged) != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
